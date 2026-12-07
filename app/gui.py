@@ -181,18 +181,21 @@ class App(tk.Tk):
         self._add_nav_action(sb_left, "⚙  Cài đặt hệ thống", self.open_settings, VIOLET)
 
         # Bottom Engine Card inside Sidebar
-        eng_card = tk.Frame(sb_left, bg=PANEL, highlightthickness=1, highlightbackground=BORDER, padx=10, pady=10)
-        eng_card.pack(side="bottom", fill="x", padx=10, pady=10)
+        eng_card = tk.Frame(sb_left, bg=PANEL, highlightthickness=1, highlightbackground=BORDER, padx=10, pady=8)
+        eng_card.pack(side="bottom", fill="x", padx=10, pady=8)
         label(eng_card, "TRÌNH DUYỆT ĐIỀU KHIỂN", MUTED, ("Segoe UI", 7, "bold"), bg=PANEL).pack(anchor="w", pady=(0, 4))
-        self.mode_var = tk.StringVar(value=self.settings.get("browser_mode", "gpm"))
-        for text, val in (("GPM API", "gpm"), ("Chromium", "chromium"), ("GoLogin (Orbita)", "orbita")):
+        init_mode = self.settings.get("browser_mode", "gpm")
+        if init_mode not in ("gpm", "orbita"):
+            init_mode = "gpm"
+        self.mode_var = tk.StringVar(value=init_mode)
+        for text, val in (("GPM API", "gpm"), ("GoLogin (Orbita)", "orbita")):
             tk.Radiobutton(
                 eng_card, text=text, value=val, variable=self.mode_var, bg=PANEL, fg=FG, selectcolor=INPUT,
                 activebackground=PANEL, activeforeground=CYAN, font=FONT_S, bd=0, anchor="w",
                 command=self._save_ui_settings,
             ).pack(fill="x", pady=1)
         nbtn(eng_card, "🌐 GoLogin Profiles", self.open_gologin, VIOLET, padx=6, pady=2, font=FONT_S).pack(fill="x", pady=(6, 3))
-        nbtn(eng_card, "🔄 Chuyển trình duyệt", self._cycle_browser_mode, CYAN, padx=6, pady=2, font=FONT_S).pack(fill="x", pady=(0, 6))
+        nbtn(eng_card, "🔄 Chuyển trình duyệt", self._cycle_browser_mode, CYAN, padx=6, pady=2, font=FONT_S).pack(fill="x", pady=(0, 5))
         self.clean_var = tk.BooleanVar(value=bool(self.settings.get("clean_on_exit", False)))
         tk.Checkbutton(
             eng_card, text="Dọn cache khi thoát", variable=self.clean_var,
@@ -576,12 +579,11 @@ class App(tk.Tk):
         self.logq.put(line)
 
     def _cycle_browser_mode(self):
-        order = ["gpm", "chromium", "orbita"]
-        cur = self.mode_var.get()
-        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "gpm"
+        nxt = "orbita" if self.mode_var.get() == "gpm" else "gpm"
         self.mode_var.set(nxt)
         self._save_ui_settings()
-        self.log(f"🔄 Đã chuyển trình duyệt sang: {nxt.upper()}")
+        lbl = "GoLogin (Orbita)" if nxt == "orbita" else "GPM API"
+        self.log(f"🔄 Đã chuyển trình duyệt sang: {lbl}")
 
     def _save_ui_settings(self):
         s = config.load()
@@ -869,7 +871,7 @@ class App(tk.Tk):
 
     def show_help(self, _w=None):
         messagebox.showinfo("Hướng dẫn sử dụng K2D TOOL v2.0", (
-            "1. Chọn trình duyệt ở thẻ cuối Sidebar trái (GPM API / Chromium / Orbita).\n"
+            "1. Chọn trình duyệt ở thẻ cuối Sidebar trái (GPM API / GoLogin Orbita).\n"
             "2. Vào Cài đặt hệ thống > Test kết nối GPM để kiểm tra.\n"
             "3. Bấm '+ Add 1 profile', 'Add nhiều' (định dạng | tùy chỉnh) hoặc 'Show all' đồng bộ từ GPM.\n"
             "4. Chuột phải tài khoản > 7. Đăng nhập tự động (Cookie / Email+Pass / 2FA / Hotmail OTP).\n"
