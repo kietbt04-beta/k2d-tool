@@ -275,7 +275,7 @@ class Runner:
             self.set_live(acc["id"], name=acc["profile_name"], username=acc["username"], pid=res.pid,
                           hwnd=res.hwnd, status="Đã mở", video="")
             return LOCAL, res
-        if mode == "orbita" or (acc_btype == "gologin" and s.get("gologin_enabled")):
+        if mode == "orbita" or (acc_btype in ("gologin", "orbita") and s.get("gologin_enabled")):
             gl = self.gologin(s)
             self.log(f"[{acc['profile_name']}] Mở GoLogin ({gl.mode.upper()})...")
             res = gl.launch_profile(acc["profile_id"], task_id=f"{self._current_task or 'task'}:{acc['id']}")
@@ -292,7 +292,7 @@ class Runner:
     @staticmethod
     def _apply_cookie(ses, acc) -> None:
         # Không tự động ghi đè cookie của GoLogin profile (giữ nguyên phiên & cookie gốc của profile)
-        if (acc["browser_type"] or "").lower() == "gologin":
+        if (acc["browser_type"] or "").lower() in ("gologin", "orbita"):
             return
         if acc["cookie"]:
             ses.import_cookies(acc["cookie"])

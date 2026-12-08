@@ -257,19 +257,20 @@ class YTWatcher:
             cli = None
             ses = None
             opened_here = False
+            stored_fast = False
             try:
                 if fast and acc["id"] in self._fast_sessions:
                     cli, _, ses = self._fast_sessions[acc["id"]]
                 else:
-                    self.log(f"[{acc['profile_id']}] Đang khởi tạo trình duyệt GPM/Chromium...")
+                    self.log(f"[{acc['profile_id']}] Đang khởi tạo trình duyệt...")
                     cli, res = self.runner._start_profile(acc, s_run, 0)
+                    opened_here = True
                     ses = TikTokSession(res.cdp_url, lambda m: self.log(f"[@{uname}] {m.strip()}"), s["upload_url"])
                     ses.__enter__()
-                    if acc["cookie"]:
-                        ses.import_cookies(acc["cookie"])
-                    opened_here = True
+                    self.runner._apply_cookie(ses, acc)
                     if fast:
                         self._fast_sessions[acc["id"]] = (cli, acc["profile_id"], ses)
+                        stored_fast = True
 
                 self.log(f"🚀 Bắt đầu Upload video lên TikTok cho tài khoản @{uname}...")
                 job = UploadJob(
@@ -296,9 +297,10 @@ class YTWatcher:
                     except Exception:
                         pass
                     self._fast_sessions.pop(acc["id"], None)
+                    stored_fast = False
                 return False, time.perf_counter() - t0, str(e)
             finally:
-                if not fast and opened_here:
+                if opened_here and not stored_fast:
                     try:
                         if ses:
                             ses.__exit__(None, None, None)
@@ -309,7 +311,8 @@ class YTWatcher:
                             cli.stop(acc["profile_id"])
                     except Exception:
                         pass
-                    self.log(f"[@{uname}] ℹ [Siêu Tốc: TẮT] Đóng Profile sau khi upload xong. Khi có video mới sẽ tự mở lại.")
+                    if not fast:
+                        self.log(f"[@{uname}] ℹ [Siêu Tốc: TẮT] Đóng Profile sau khi upload xong. Khi có video mới sẽ tự mở lại.")
 
     def _send_yt_telegram(self, s: dict, acc, ch, v: dict, detected_str: str,
                           dl_s: float, render_s: float, up_ok: bool, up_s: float) -> None:

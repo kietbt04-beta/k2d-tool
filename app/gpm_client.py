@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
 
 import requests
 
@@ -102,12 +103,20 @@ class GPMClient:
             params["window_pos"] = window_pos
         if window_size:
             params["window_size"] = window_size
-        try:
-            data = self._get(f"profiles/start/{profile_id}", params)["data"]
-        except GPMError as e:
-            if "ProfileInUse" in str(e):
-                raise GPMError("Profile đang được mở trong GPM. Hãy bấm Đóng profile đó trong GPM rồi chạy lại.") from e
-            raise
+        data = None
+        for attempt in range(3):
+            try:
+                data = self._get(f"profiles/start/{profile_id}", params)["data"]
+                break
+            except GPMError as e:
+                msg = str(e)
+                if "ProfileInUse" in msg:
+                    raise GPMError("Profile đang được mở trong GPM. Hãy bấm Đóng profile đó trong GPM rồi chạy lại.") from e
+                if "IO_SharingViolation_File" in msg and attempt < 2:
+                    # Chrome vừa đóng chưa nhả kịp file DevToolsActivePort -> đợi 1.5s rồi thử lại
+                    time.sleep(1.5)
+                    continue
+                raise
         if data.get("remote_debugging_port"):
             addr = f"127.0.0.1:{data['remote_debugging_port']}"
         else:

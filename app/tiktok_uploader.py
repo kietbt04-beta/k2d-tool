@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
+import requests
 from playwright.sync_api import Page, sync_playwright
 
 from .config import SCREENSHOT_DIR
@@ -166,17 +167,33 @@ class TikTokSession:
         self._fast_scan_on = False
 
     def __enter__(self) -> "TikTokSession":
+        # Chờ cổng CDP cục bộ mở xong bằng HTTP nhẹ (/json/version) tối đa 25s để tránh ECONNREFUSED khi GPM khởi chạy chậm
+        if self.cdp_url.startswith("http://"):
+            ver_url = self.cdp_url.rstrip("/") + "/json/version"
+            deadline = time.time() + 25.0
+            while time.time() < deadline:
+                try:
+                    if requests.get(ver_url, timeout=0.6).ok:
+                        break
+                except requests.RequestException:
+                    pass
+                time.sleep(0.25)
+
         self._pw = sync_playwright().start()
-        # GPM có thể cần vài giây mới mở xong cổng CDP -> retry nhanh mỗi 0.35s
         last_err = None
-        for _ in range(25):
+        for _ in range(8):
             try:
-                self.browser = self._pw.chromium.connect_over_cdp(self.cdp_url, timeout=12000)
+                self.browser = self._pw.chromium.connect_over_cdp(self.cdp_url, timeout=15000)
                 break
             except Exception as e:  # noqa: BLE001
                 last_err = e
-                time.sleep(0.35)
+                time.sleep(0.5)
         if not self.browser:
+            try:
+                self._pw.stop()
+            except Exception:
+                pass
+            self._pw = None
             safe_url = re.sub(r"([?&]token=)[^&\s]+", r"\1[REDACTED]", self.cdp_url, flags=re.I)
             safe_err = re.sub(r"([?&]token=)[^&\s]+", r"\1[REDACTED]", str(last_err), flags=re.I)
             raise RuntimeError(f"Không kết nối được CDP {safe_url}: {safe_err}")
@@ -249,18 +266,47 @@ class TikTokSession:
             return ""
         return str(path)
 
-    def dismiss_popups(self, attempts: int = 3) -> None:
+    def dismiss_popups(self, attempts: int = 4) -> None:
+        """Đóng tooltip & các hộp thoại TUXModal (vd: 'Kiểm tra nội dung nhanh') che nút click."""
         p = self.page
+        sels = (
+            '[class*="tooltip__footer"] button',
+            'button:has-text("Got it")',
+            'button:has-text("Đã hiểu")',
+            '.TUXModal button:has-text("Hủy")',
+            '.TUXModal button:has-text("Bỏ qua")',
+            '.TUXModal button:has-text("Để sau")',
+            '.TUXModal button:has-text("Đóng")',
+            '.TUXModal button:has-text("Cancel")',
+            '.TUXModal button:has-text("Not now")',
+            '.TUXModal button:has-text("Skip")',
+            '.TUXModal button[aria-label*="Close" i]',
+            '[data-floating-ui-portal] button:has-text("Hủy")',
+            '[data-floating-ui-portal] button:has-text("Cancel")',
+            '[data-floating-ui-portal] button:has-text("Not now")',
+            '[data-floating-ui-portal] button:has-text("Để sau")',
+            '[role="dialog"] button[aria-label*="Close" i]',
+        )
         for _ in range(attempts):
             clicked = False
-            for sel in ('[class*="tooltip__footer"] button',
-                        'button:has-text("Got it")', 'button:has-text("Đã hiểu")'):
+            for sel in sels:
                 try:
-                    p.locator(sel).first.click(timeout=800)
-                    p.wait_for_timeout(300)
-                    clicked = True
+                    loc = p.locator(sel).first
+                    if loc.count() and loc.is_visible(timeout=250):
+                        loc.click(timeout=900)
+                        p.wait_for_timeout(300)
+                        clicked = True
                 except Exception:
                     pass
+            # Nếu vẫn còn TUXModal-overlay che màn hình -> thử bấm Escape
+            try:
+                ov = p.locator('.TUXModal-overlay, [data-floating-ui-portal] .TUXModal').first
+                if ov.count() and ov.is_visible(timeout=200):
+                    p.keyboard.press("Escape")
+                    p.wait_for_timeout(300)
+                    clicked = True
+            except Exception:
+                pass
             if not clicked:
                 break
 

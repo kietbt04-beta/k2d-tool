@@ -989,7 +989,8 @@ class App(tk.Tk):
                     pid = "local-" + uuid.uuid4().hex[:10]
             project = self.project_var.get() if self.project_var.get() != "Tất cả" else "Dự án mặc định"
             name = d.pop("profile_name")
-            self.db.add_account(pid, name, project=project, browser_type=mode, **d)
+            btype = "gologin" if mode == "orbita" else mode
+            self.db.add_account(pid, name, project=project, browser_type=btype, **d)
             self.log(f"+ Đã thêm hồ sơ {name}")
         except GPMError as e:
             messagebox.showerror("GPM", str(e))
