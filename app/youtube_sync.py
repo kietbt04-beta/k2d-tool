@@ -268,7 +268,8 @@ class YTWatcher:
                     ses = TikTokSession(res.cdp_url, lambda m: self.log(f"[@{uname}] {m.strip()}"), s["upload_url"])
                     ses.__enter__()
                     self.runner._apply_cookie(ses, acc)
-                    if fast:
+                    # Không cache phiên Camoufox chéo thread ThreadPoolExecutor (Playwright sync gắn chặt 1 thread)
+                    if fast and not str(res.cdp_url).startswith("camoufox://"):
                         self._fast_sessions[acc["id"]] = (cli, acc["profile_id"], ses)
                         stored_fast = True
 

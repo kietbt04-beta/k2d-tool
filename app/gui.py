@@ -2,7 +2,7 @@
 bảng tài khoản 28 cột, bảng video 12 chức năng chuột phải, Tab Auto YouTube -> TikTok."""
 from __future__ import annotations
 
-import json
+import os
 import queue
 import shutil
 import subprocess
@@ -14,6 +14,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import config
+from .camoufox_browser import CAMOUFOX, load_or_create_camoufox_fp, randomize_camoufox_fp, summarize_fp
 from .config import SCREENSHOT_DIR
 from .db import DB
 from .dialogs import (
@@ -21,9 +22,14 @@ from .dialogs import (
     ExportTxtDlg, MinPayDlg, MonitorWindow, MoveProjectDlg, ProfileDataWindow, ProfileDlg,
     SettingsDlg, VideoTrashDlg,
 )
+from .excel_io import export_accounts_csv, export_accounts_excel, import_accounts_spreadsheet
 from .gpm_client import GPMClient, GPMError
-from .local_browser import LOCAL
+from .grid_table import GridTable
+from .local_browser import LOCAL, load_or_create_fingerprint, randomize_fingerprint
 from .notifier import send_telegram
+from .pro_dialogs import (
+    BatchVideoEditDlg, BulkEditProfileDlg, BulkPrivacyDlg, MultiDownloadDlg, ProxyStoreDlg,
+)
 from .ui_theme import (
     APP_TITLE, BG, BLUE, BORDER, BORDER_HI, CARD, CORAL, CYAN, FG, FONT, FONT_B, FONT_S, GREEN,
     INPUT, MUTED, ORANGE, PANEL, RED, SIDEBAR, STATUS_COLORS, VERSION, VIOLET, YELLOW,
@@ -35,34 +41,33 @@ from .youtube_sync import YTWatcher
 
 class App(tk.Tk):
     ACC_COLS = [
-        ("stt", "STT", 38),
-        ("avt", "Avt", 34),
-        ("name", "Tên hồ sơ", 130),
-        ("logged", "Logged", 62),
-        ("proxy", "Proxy", 120),
-        ("type", "Type", 46),
-        ("user", "ID Tiktok", 125),
-        ("v30", "Views(30d)", 74),
-        ("follow", "T.Follows", 68),
-        ("views", "T.Views", 72),
-        ("likes", "Tổng Like", 70),
-        ("posts", "T.Video", 56),
-        ("email", "Email", 130),
-        ("dir", "Thư mục upload", 120),
-        ("status", "Tình trạng", 110),
-        ("cookie", "Cookie", 95),
-        ("earned", "$Earned", 68),
-        ("balance", "$Balance", 68),
-        ("cs", "CS", 44),
-        ("rpm", "RPM", 52),
-        ("qg", "QG", 40),
-        ("kyc", "KYC", 46),
-        ("note", "Note", 100),
-        ("reapply", "Re.Apply", 68),
-        ("privacy", "Privacy", 62),
-        ("vat", "VAT", 42),
-        ("vvp", "VVP", 42),
-        ("paypal", "Paypal", 110),
+        ("stt", "STT", 44),
+        ("name", "Tên hồ sơ", 138),
+        ("logged", "Logged", 74),
+        ("proxy", "Proxy", 128),
+        ("type", "Type", 54),
+        ("user", "ID Tiktok", 132),
+        ("v30", "Views(30d)", 98),
+        ("follow", "T.Follows", 90),
+        ("views", "T.Views", 90),
+        ("likes", "Tổng Like", 90),
+        ("posts", "T.Video", 76),
+        ("email", "Email", 138),
+        ("dir", "Thư mục upload", 132),
+        ("status", "Tình trạng", 112),
+        ("cookie", "Cookie", 108),
+        ("earned", "$Earned", 80),
+        ("balance", "$Balance", 82),
+        ("cs", "CS", 46),
+        ("rpm", "RPM", 58),
+        ("qg", "QG", 46),
+        ("kyc", "KYC", 50),
+        ("note", "Note", 112),
+        ("reapply", "Re.Apply", 78),
+        ("privacy", "Privacy", 72),
+        ("vat", "VAT", 48),
+        ("vvp", "VVP", 48),
+        ("paypal", "Paypal", 118),
     ]
 
     SORT = {
@@ -90,6 +95,11 @@ class App(tk.Tk):
         self.configure(bg=BG)
         self._icon_img: tk.PhotoImage | None = None
         self._logo_img: tk.PhotoImage | None = None
+        self._logo_sm: tk.PhotoImage | None = None
+        self._default_avt: tk.PhotoImage | None = None
+        self._avt_cache: dict[tuple[str, float], tk.PhotoImage] = {}
+        self._cached_n_acc: int = 0
+        self._last_pump_state: tuple = ()
         self._load_icons()
         self.db = DB()
         self.logq: queue.Queue[str] = queue.Queue()
@@ -142,297 +152,320 @@ class App(tk.Tk):
                 self._logo_img = tk.PhotoImage(file=str(logo_png))
             except tk.TclError:
                 self._logo_img = None
+        logo_sm = assets / "k2d_logo_22.png"
+        if logo_sm.exists():
+            try:
+                self._logo_sm = tk.PhotoImage(file=str(logo_sm))
+            except tk.TclError:
+                self._logo_sm = None
+        avt_png = assets / "default_avt.png"
+        if avt_png.exists():
+            try:
+                self._default_avt = tk.PhotoImage(file=str(avt_png))
+            except tk.TclError:
+                self._default_avt = None
+
+    def _get_avatar_img(self, avt_path: str | None) -> tk.PhotoImage | None:
+        if avt_path:
+            p = Path(avt_path)
+            if p.is_file():
+                try:
+                    key = (str(p), p.stat().st_mtime)
+                    img = self._avt_cache.get(key)
+                    if img is None:
+                        img = tk.PhotoImage(file=str(p))
+                        self._avt_cache[key] = img
+                    return img
+                except Exception:
+                    pass
+        return self._default_avt
 
     def _style(self):
         st = ttk.Style(self)
         st.theme_use("clam")
         st.configure(".", background=BG, foreground=FG, fieldbackground=INPUT, font=FONT)
-        st.configure("Treeview", background=PANEL, fieldbackground=PANEL, foreground=FG, rowheight=27,
-                     bordercolor=BORDER, borderwidth=0)
-        st.configure("Treeview.Heading", background=CARD, foreground=CYAN, font=FONT_B, relief="flat",
-                     bordercolor=BORDER, padding=(4, 5))
-        st.map("Treeview", background=[("selected", "#2d1f4d")], foreground=[("selected", "#ffffff")])
-        st.map("Treeview.Heading", background=[("active", "#232842")], foreground=[("active", CORAL)])
+        st.configure("Treeview", background="#f4f5f7", fieldbackground="#ffffff", foreground="#1a1a1a",
+                     rowheight=26, bordercolor="#d4d7dc", borderwidth=1)
+        st.configure("Acc.Treeview", background="#f4f5f7", fieldbackground="#ffffff", foreground="#1a1a1a",
+                     rowheight=34, bordercolor="#d4d7dc", borderwidth=1)
+        st.configure("Treeview.Heading", background="#ffffff", foreground="#1a1a1a", font=FONT_B,
+                     relief="solid", borderwidth=1, bordercolor="#d4d7dc", padding=(5, 5))
+        st.configure("Acc.Treeview.Heading", background="#ffffff", foreground="#1a1a1a", font=FONT_B,
+                     relief="solid", borderwidth=1, bordercolor="#d4d7dc", padding=(5, 5))
+        st.map("Treeview", background=[("selected", "#86c88a")], foreground=[("selected", "#111111")])
+        st.map("Acc.Treeview", background=[("selected", "#86c88a")], foreground=[("selected", "#111111")])
+        st.map("Treeview.Heading", background=[("active", "#eef2f5")], foreground=[("active", "#111111")])
+        st.map("Acc.Treeview.Heading", background=[("active", "#eef2f5")], foreground=[("active", "#111111")])
+        # Ẩn mũi tên mở rộng rỗng bên trái cột ảnh Avt (#0) bằng layout C gốc (0 lag)
+        st.layout("Acc.Treeview.Item", [
+            ("Treeitem.padding", {"sticky": "nswe", "children": [
+                ("Treeitem.image", {"side": "left", "sticky": ""}),
+                ("Treeitem.text", {"sticky": "nswe"}),
+            ]})
+        ])
         st.configure("TNotebook", background=BG, borderwidth=0, tabmargins=(2, 4, 2, 0))
-        st.configure("TNotebook.Tab", background=PANEL, foreground=MUTED, padding=(18, 8), font=FONT_B,
-                     bordercolor=BORDER)
-        st.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", CORAL)])
-        st.configure("TCombobox", fieldbackground=INPUT, background=INPUT, foreground=FG, arrowcolor=CORAL,
-                     bordercolor=BORDER)
-        st.map("TCombobox", fieldbackground=[("readonly", INPUT)], foreground=[("readonly", FG)])
-        st.configure("TSpinbox", fieldbackground=INPUT, foreground=FG, arrowcolor=CORAL, bordercolor=BORDER)
-        st.configure("Vertical.TScrollbar", background=BORDER, troughcolor=BG, bordercolor=BG, arrowcolor=CYAN)
-        st.configure("Horizontal.TScrollbar", background=BORDER, troughcolor=BG, bordercolor=BG, arrowcolor=CYAN)
-        self.option_add("*TCombobox*Listbox.background", INPUT)
-        self.option_add("*TCombobox*Listbox.foreground", FG)
-        self.option_add("*TCombobox*Listbox.selectBackground", "#2d1f4d")
-        self.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+        st.configure("TNotebook.Tab", background="#ffffff", foreground=MUTED, padding=(14, 6), font=FONT_B,
+                     bordercolor="#d4d7dc")
+        st.map("TNotebook.Tab", background=[("selected", "#e8f5e9")], foreground=[("selected", "#15803d")])
+        st.configure("TCombobox", fieldbackground="#e9e6e1", background="#ffffff", foreground="#1a1a1a",
+                     arrowcolor="#333333", bordercolor="#c9cdd4")
+        st.map("TCombobox", fieldbackground=[("readonly", "#e9e6e1")], foreground=[("readonly", "#1a1a1a")])
+        st.configure("TSpinbox", fieldbackground="#ffffff", foreground="#1a1a1a", arrowcolor="#333333",
+                     bordercolor="#c9cdd4")
+        st.configure("Vertical.TScrollbar", background="#d0d4da", troughcolor="#f5f5f5", bordercolor="#e2e5ea", arrowcolor="#555555")
+        st.configure("Horizontal.TScrollbar", background="#d0d4da", troughcolor="#f5f5f5", bordercolor="#e2e5ea", arrowcolor="#555555")
+        self.option_add("*TCombobox*Listbox.background", "#ffffff")
+        self.option_add("*TCombobox*Listbox.foreground", "#1a1a1a")
+        self.option_add("*TCombobox*Listbox.selectBackground", "#86c88a")
+        self.option_add("*TCombobox*Listbox.selectForeground", "#111111")
 
-    # ------------------------------------------------------------ layout (Left Sidebar + Card Workspace)
+    # ------------------------------------------------------------ layout (SSMATool Full-Width Top-Menu Light)
     def _build(self):
-        root_row = tk.Frame(self, bg=BG)
-        root_row.pack(fill="both", expand=True)
+        # ---- Row 1: Top Horizontal Menu Bar (giống hệt bố cục SSMATool — trả lại 100% chiều rộng cho bảng!)
+        topbar = tk.Frame(self, bg=SIDEBAR, height=32, highlightthickness=0)
+        topbar.pack(fill="x")
+        tk.Frame(self, bg=BORDER, height=1).pack(fill="x")
 
-        # ---- Left Navigation Sidebar
-        sb_left = tk.Frame(root_row, bg=SIDEBAR, width=212, highlightthickness=1, highlightbackground=BORDER)
-        sb_left.pack(side="left", fill="y")
-        sb_left.pack_propagate(False)
+        if self._logo_sm is not None:
+            tk.Label(topbar, image=self._logo_sm, bg=SIDEBAR, bd=0).pack(side="left", padx=(8, 4), pady=4)
 
-        # Brand block
-        brand = tk.Frame(sb_left, bg=SIDEBAR, padx=12, pady=12)
-        brand.pack(fill="x")
-        if self._logo_img is not None:
-            tk.Label(brand, image=self._logo_img, bg=SIDEBAR, bd=0, highlightthickness=0).pack(
-                side="left", padx=(0, 10)
+        self._top_nav: dict[int, tk.Label] = {}
+
+        def _top_btn(text: str, cmd, side: str = "left", bold: bool = False):
+            lbl = tk.Label(
+                topbar, text=text, bg=SIDEBAR, fg=FG,
+                font=FONT_B if bold else FONT, padx=10, pady=6, cursor="hand2",
             )
-            b_info = tk.Frame(brand, bg=SIDEBAR)
-            b_info.pack(side="left", fill="both", expand=True)
-            b_top = tk.Frame(b_info, bg=SIDEBAR)
-            b_top.pack(anchor="w")
-            tk.Label(b_top, text="K2D", bg=SIDEBAR, fg=FG, font=("Segoe UI", 14, "bold")).pack(side="left")
-            tk.Label(b_top, text=" TOOL", bg=SIDEBAR, fg=CYAN, font=("Segoe UI", 14, "bold")).pack(side="left")
-            b_sub = tk.Frame(b_info, bg=SIDEBAR)
-            b_sub.pack(anchor="w", pady=(3, 0))
-            tk.Label(b_sub, text="PRO EDITION", bg="#2a1636", fg=CORAL, font=("Segoe UI", 7, "bold"),
-                     highlightthickness=1, highlightbackground=CORAL, padx=5, pady=1).pack(side="left")
-            tk.Label(b_sub, text=f" v{VERSION}", bg=SIDEBAR, fg=MUTED, font=FONT_S).pack(side="left")
-        else:
-            b_top = tk.Frame(brand, bg=SIDEBAR)
-            b_top.pack(anchor="w")
-            tk.Label(b_top, text="◈ ", bg=SIDEBAR, fg=CORAL, font=("Segoe UI", 16, "bold")).pack(side="left")
-            tk.Label(b_top, text="K2D", bg=SIDEBAR, fg=FG, font=("Segoe UI", 15, "bold")).pack(side="left")
-            tk.Label(b_top, text=" TOOL", bg=SIDEBAR, fg=CYAN, font=("Segoe UI", 15, "bold")).pack(side="left")
-            b_sub = tk.Frame(brand, bg=SIDEBAR)
-            b_sub.pack(anchor="w", pady=(3, 0))
-            tk.Label(b_sub, text="PRO EDITION", bg="#2a1636", fg=CORAL, font=("Segoe UI", 7, "bold"),
-                     highlightthickness=1, highlightbackground=CORAL, padx=6, pady=1).pack(side="left")
-            tk.Label(b_sub, text=f"  v{VERSION}", bg=SIDEBAR, fg=MUTED, font=FONT_S).pack(side="left")
+            lbl.pack(side=side)
+            lbl.bind("<Button-1>", lambda _e, c=cmd: c())
+            lbl.bind("<Enter>", lambda _e, w=lbl: w.config(bg="#e8edf3"))
+            lbl.bind("<Leave>", lambda _e, w=lbl: w.config(bg=SIDEBAR))
+            return lbl
 
-        tk.Frame(sb_left, bg=BORDER, height=1).pack(fill="x", padx=12, pady=(2, 10))
-        label(sb_left, "KHÔNG GIAN LÀM VIỆC", MUTED, ("Segoe UI", 7, "bold"), bg=SIDEBAR).pack(anchor="w", padx=16, pady=(0, 4))
+        # Nhóm menu ngang bên trái (gọn gàng chuẩn SSMATool, không trùng lặp)
+        self._api_nav = _top_btn("API | Cookie", lambda: self.menu_api(self._api_nav))
+        _top_btn("Thùng rác", self.open_trash)
+        _top_btn("Hướng dẫn sử dụng", self.show_help)
+        _top_btn("Dọn dẹp trình duyệt", self.cleanup_browsers)
+        _top_btn("Cài đặt hệ thống", self.open_settings)
+        _top_btn("Kho Proxy", self.open_proxy_store)
+        self._excel_nav = _top_btn("Nhập / Xuất Excel", lambda: self.menu_excel(self._excel_nav))
+        _top_btn("Màn hình theo dõi", self.open_monitor)
 
-        self._nav_btns: dict[int, tuple[tk.Frame, tk.Frame, tk.Label]] = {}
-        self._add_nav_item(sb_left, 0, "🎬  Quản lý Kênh & Video", lambda: self._show_page(0))
-        self._add_nav_item(sb_left, 1, "⚡  Auto YouTube → TikTok", lambda: self._show_page(1))
-        self._add_nav_action(sb_left, "🖥  Màn hình theo dõi", self.open_monitor, CYAN)
-        self._add_nav_action(sb_left, "🗑  Thùng rác tài khoản", self.open_trash, RED)
+        # 2 tab chuyển trang gọn bên phải thanh menu
+        for idx, txt in ((1, "⚡ Auto YouTube → TikTok"), (0, "📋 Quản lý Kênh & Video")):
+            lbl = tk.Label(topbar, text=txt, bg=SIDEBAR, fg=MUTED, font=FONT_B, padx=12, pady=6, cursor="hand2")
+            lbl.pack(side="right", padx=(2, 0))
+            lbl.bind("<Button-1>", lambda _e, i=idx: self._show_page(i))
+            self._top_nav[idx] = lbl
 
-        tk.Frame(sb_left, bg=BORDER, height=1).pack(fill="x", padx=12, pady=10)
-        label(sb_left, "TIỆN ÍCH & HỆ THỐNG", MUTED, ("Segoe UI", 7, "bold"), bg=SIDEBAR).pack(anchor="w", padx=16, pady=(0, 4))
-
-        self._api_nav = self._add_nav_action(sb_left, "🔑  API & Cookie", lambda: self.menu_api(self._api_nav), YELLOW)
-        self._add_nav_action(sb_left, "🧹  Dọn dẹp trình duyệt", self.cleanup_browsers, ORANGE)
-        self._add_nav_action(sb_left, "📖  Hướng dẫn sử dụng", self.show_help, BLUE)
-        self._add_nav_action(sb_left, "⚙  Cài đặt hệ thống", self.open_settings, VIOLET)
-
-        # Bottom Engine Card inside Sidebar
-        eng_card = tk.Frame(sb_left, bg=PANEL, highlightthickness=1, highlightbackground=BORDER, padx=10, pady=8)
-        eng_card.pack(side="bottom", fill="x", padx=10, pady=8)
-        label(eng_card, "TRÌNH DUYỆT ĐIỀU KHIỂN", MUTED, ("Segoe UI", 7, "bold"), bg=PANEL).pack(anchor="w", pady=(0, 4))
-        self.mode_var = tk.StringVar(value="gpm")
-        label(eng_card, "●  GPM API (Local)", GREEN, FONT_B, bg=PANEL).pack(anchor="w", pady=(0, 6))
-        nbtn(eng_card, "⚙ Cấu hình GPM", self.open_settings, CYAN, padx=6, pady=2, font=FONT_S).pack(fill="x", pady=(0, 5))
-        self.clean_var = tk.BooleanVar(value=bool(self.settings.get("clean_on_exit", False)))
-        tk.Checkbutton(
-            eng_card, text="Dọn cache khi thoát", variable=self.clean_var,
-            bg=PANEL, fg=MUTED, selectcolor=INPUT, activebackground=PANEL, font=FONT_S, bd=0, anchor="w",
-        ).pack(fill="x")
-
-        # ---- Right Main Area
-        right_col = tk.Frame(root_row, bg=BG)
-        right_col.pack(side="left", fill="both", expand=True)
-
-        # Page container (Stack of 2 pages)
-        self.page_host = tk.Frame(right_col, bg=BG)
-        self.page_host.pack(fill="both", expand=True, padx=10, pady=(10, 0))
+        # ---- Main Full-Width Page Container
+        self.page_host = tk.Frame(self, bg=BG)
+        self.page_host.pack(fill="both", expand=True, padx=6, pady=(6, 2))
         self.tab1 = tk.Frame(self.page_host, bg=BG)
         self.tab2 = tk.Frame(self.page_host, bg=BG)
         self._build_tab1()
         self._build_tab2()
         self._show_page(0)
 
-        # Bottom Status Bar
-        sb = tk.Frame(right_col, bg=SIDEBAR, highlightthickness=1, highlightbackground=BORDER)
+        # ---- Bottom Status Bar (y hệt SSMATool: thông tin trái + Dọn cache & Xem Log góc dưới phải)
+        tk.Frame(self, bg=BORDER, height=1).pack(fill="x", side="bottom")
+        sb = tk.Frame(self, bg=SIDEBAR)
         sb.pack(fill="x", side="bottom")
         self.status_lbl = label(sb, "", MUTED, FONT_S, bg=SIDEBAR)
-        self.status_lbl.pack(side="left", padx=12, pady=4)
+        self.status_lbl.pack(side="left", padx=10, pady=4)
+
+        self.clean_var = tk.BooleanVar(value=bool(self.settings.get("clean_on_exit", False)))
+        tk.Checkbutton(
+            sb, text="Dọn cache tất cả dự án trước khi thoát", variable=self.clean_var,
+            bg=SIDEBAR, fg=FG, selectcolor="#ffffff", activebackground=SIDEBAR, font=FONT_S, bd=0,
+        ).pack(side="right", padx=(6, 10), pady=2)
+
         self.log_btn = tk.Button(
-            sb, text="📋 Xem Log", command=self._toggle_log, bg=CARD, fg=CYAN,
-            activebackground=BORDER_HI, activeforeground="#fff", relief="flat", bd=0,
-            font=FONT_S, padx=10, pady=2, cursor="hand2",
+            sb, text="📋 Xem Log", command=self._toggle_log, bg=CARD, fg=FG,
+            activebackground="#dce3ec", activeforeground=FG, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=BORDER,
+            font=FONT_S, padx=9, pady=1, cursor="hand2",
         )
-        self.log_btn.pack(side="right", padx=10, pady=2)
-
-    def _add_nav_item(self, parent, idx: int, text: str, cmd):
-        row = tk.Frame(parent, bg=SIDEBAR, cursor="hand2")
-        row.pack(fill="x", padx=8, pady=2)
-        bar = tk.Frame(row, bg=SIDEBAR, width=3)
-        bar.pack(side="left", fill="y")
-        lbl = tk.Label(row, text=text, bg=SIDEBAR, fg=MUTED, font=FONT_B, anchor="w", padx=10, pady=8, cursor="hand2")
-        lbl.pack(side="left", fill="x", expand=True)
-        for w in (row, bar, lbl):
-            w.bind("<Button-1>", lambda _e, c=cmd: c())
-            w.bind("<Enter>", lambda _e, i=idx: self._hover_nav(i, True))
-            w.bind("<Leave>", lambda _e, i=idx: self._hover_nav(i, False))
-        self._nav_btns[idx] = (row, bar, lbl)
-
-    def _add_nav_action(self, parent, text: str, cmd, color: str):
-        lbl = tk.Label(parent, text=text, bg=SIDEBAR, fg=FG, font=FONT, anchor="w", padx=14, pady=7, cursor="hand2")
-        lbl.pack(fill="x", padx=8, pady=1)
-        lbl.bind("<Button-1>", lambda _e, c=cmd: c())
-        lbl.bind("<Enter>", lambda _e, w=lbl, c=color: w.config(bg=CARD, fg=c))
-        lbl.bind("<Leave>", lambda _e, w=lbl: w.config(bg=SIDEBAR, fg=FG))
-        return lbl
-
-    def _hover_nav(self, idx: int, on: bool):
-        if idx == self.current_page:
-            return
-        row, _bar, lbl = self._nav_btns[idx]
-        row.config(bg=PANEL if on else SIDEBAR)
-        lbl.config(bg=PANEL if on else SIDEBAR, fg=FG if on else MUTED)
+        self.log_btn.pack(side="right", padx=4, pady=3)
 
     def _show_page(self, idx: int):
         self.current_page = idx
         self.tab1.pack_forget()
         self.tab2.pack_forget()
         (self.tab1 if idx == 0 else self.tab2).pack(fill="both", expand=True)
-        for i, (row, bar, lbl) in self._nav_btns.items():
+        for i, lbl in self._top_nav.items():
             active = i == idx
-            row.config(bg=CARD if active else SIDEBAR)
-            bar.config(bg=CORAL if active else SIDEBAR)
-            lbl.config(bg=CARD if active else SIDEBAR, fg=FG if active else MUTED)
+            lbl.config(bg="#e6f4ea" if active else SIDEBAR, fg="#15803d" if active else MUTED)
 
-    def _kpi_card(self, parent, title: str, accent: str):
-        card = tk.Frame(parent, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
-        tk.Frame(card, bg=accent, height=3).pack(fill="x")
-        inner = tk.Frame(card, bg=PANEL, padx=12, pady=7)
-        inner.pack(fill="both", expand=True)
-        label(inner, title, MUTED, FONT_S, bg=PANEL).pack(anchor="w")
-        val = label(inner, "0", FG, ("Segoe UI", 13, "bold"), bg=PANEL)
-        val.pack(anchor="w", pady=(1, 0))
-        sub = label(inner, "", accent, FONT_S, bg=PANEL)
-        sub.pack(anchor="w")
-        return card, val, sub
-
-    # ------------------------------------------------------------ Tab 1 (KPI Ribbon + Card Panels)
+    # ------------------------------------------------------------ Tab 1 (SSMATool Full-Width Account + Video Tables)
     def _build_tab1(self):
         t = self.tab1
 
-        # ---- Top KPI Ribbon (4 live summary cards)
-        kpi_row = tk.Frame(t, bg=BG)
-        kpi_row.pack(fill="x", pady=(0, 8))
-        self.kpis = {}
-        for key, title, acc in (
-            ("accounts", "👥 TÀI KHOẢN TRONG DỰ ÁN", CORAL),
-            ("views30", "👁 TỔNG VIEWS 30 NGÀY", CYAN),
-            ("revenue", "💰 DOANH THU / SỐ DƯ", GREEN),
-            ("queue", "🎬 VIDEO HÀNG CHỜ", VIOLET),
-        ):
-            c, v, s = self._kpi_card(kpi_row, title, acc)
-            c.pack(side="left", fill="both", expand=True, padx=(0 if key == "accounts" else 6, 0))
-            self.kpis[key] = (v, s)
-
-        # ---- Vertical PanedWindow: Account Card (top) + Video Card (bottom)
+        # ---- Vertical PanedWindow: Account Table (top) + Video Table (bottom)
         paned = tk.PanedWindow(t, orient="vertical", bg=BG, sashwidth=6, bd=0, sashrelief="flat")
         paned.pack(fill="both", expand=True)
 
-        # === Account Card ===
-        acc_card = tk.Frame(paned, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
+        # === Top: Account Area ===
+        acc_card = tk.Frame(paned, bg="#ffffff", highlightthickness=1, highlightbackground=BORDER)
 
-        bar = tk.Frame(acc_card, bg=CARD, padx=10, pady=7)
+        bar = tk.Frame(acc_card, bg="#f8f9fa", padx=8, pady=5)
         bar.pack(fill="x")
+        tk.Frame(acc_card, bg=BORDER, height=1).pack(fill="x")
 
-        label(bar, "Dự án:", CYAN, FONT_B, bg=CARD).pack(side="left", padx=(0, 5))
+        label(bar, "Dự án", FG, ("Segoe UI", 10, "bold"), bg="#f8f9fa").pack(side="left", padx=(0, 6))
         self.project_var = tk.StringVar(value="Dự án mặc định")
         self.project_cb = ttk.Combobox(bar, textvariable=self.project_var, width=16, state="readonly")
-        self.project_cb.pack(side="left", padx=(0, 6))
+        self.project_cb.pack(side="left", padx=(0, 5))
         self.project_cb.bind("<<ComboboxSelected>>", lambda _e: self.refresh())
 
         nbtn(bar, "+ Tạo", self.new_project, GREEN, padx=8, pady=2).pack(side="left", padx=2)
-        nbtn(bar, "💾 Lưu", self.save_project, BLUE, padx=8, pady=2).pack(side="left", padx=2)
         nbtn(bar, "🗑 Xóa", self.delete_project, RED, padx=8, pady=2).pack(side="left", padx=2)
 
-        # Activity pill + selected accounts counter
-        act_pill = tk.Frame(bar, bg=PANEL, highlightthickness=1, highlightbackground=BORDER, padx=8, pady=2)
-        act_pill.pack(side="left", padx=(10, 4))
-        self.act_ok = tk.BooleanVar(value=True)
-        self.act_chk = tk.Checkbutton(act_pill, text="Activity API:", variable=self.act_ok, bg=PANEL, fg=MUTED,
-                                      selectcolor=INPUT, activebackground=PANEL, font=FONT_S, bd=0)
-        self.act_chk.pack(side="left")
-        self.activity_lbl = label(act_pill, "Sẵn sàng", GREEN, FONT_B, bg=PANEL)
+        # Compact Activity + Selected indicator
+        act_pill = tk.Frame(bar, bg="#ffffff", highlightthickness=1, highlightbackground="#c4cbd4", padx=7, pady=2)
+        act_pill.pack(side="left", padx=(8, 4))
+        self.act_lbl = label(act_pill, "Trạng thái:", MUTED, FONT_S, bg="#ffffff")
+        self.act_lbl.pack(side="left")
+        self.activity_lbl = label(act_pill, "Sẵn sàng", GREEN, FONT_B, bg="#ffffff")
         self.activity_lbl.pack(side="left", padx=(3, 0))
-        self.acc_sel_lbl = label(bar, "Chọn: 0/0", CYAN, FONT_S, bg=CARD)
+        self.acc_sel_lbl = label(bar, "Chọn: 0/0", FG, FONT_S, bg="#f8f9fa")
         self.acc_sel_lbl.pack(side="left", padx=(6, 0))
 
-        # Right side of account toolbar
-        nbtn(bar, "🔄 Show all", self.show_all, CYAN, padx=8, pady=2).pack(side="right", padx=2)
-        nbtn(bar, "📁 Add nhiều", self.add_many, YELLOW, padx=8, pady=2).pack(side="right", padx=2)
-        gbtn(bar, "+ Add 1 profile", self.add_profile, width=116, height=27).pack(side="right", padx=3)
+        # Right side of Account Toolbar (khớp thứ tự SSMATool + chọn nhanh trình duyệt ở góc phải cùng)
+        init_mode = self.settings.get("browser_mode", "camoufox")
+        if init_mode not in ("camoufox", "builtin", "gpm"):
+            init_mode = "camoufox"
+        self.mode_var = tk.StringVar(value=init_mode)
+        self._eng_labels = {
+            "camoufox": "🦊 Camoufox",
+            "builtin": "🌐 K2D Chrome",
+            "gpm": "⚙ GPM API",
+        }
+        self._eng_rev = {v: k for k, v in self._eng_labels.items()}
+        self.eng_cb_var = tk.StringVar(value=self._eng_labels[init_mode])
+
+        self.geoip_var = tk.BooleanVar(value=bool(self.settings.get("camoufox_geoip", True)))
+        tk.Checkbutton(
+            bar, text="GeoIP", variable=self.geoip_var, command=self._save_ui_settings,
+            bg="#f8f9fa", fg=FG, selectcolor="#ffffff", activebackground="#f8f9fa", font=FONT_S, bd=0,
+        ).pack(side="right", padx=(2, 0))
+
+        eng_cb = ttk.Combobox(
+            bar, textvariable=self.eng_cb_var, state="readonly", width=13,
+            values=list(self._eng_labels.values()),
+        )
+        eng_cb.pack(side="right", padx=(4, 2))
+        eng_cb.bind("<<ComboboxSelected>>", lambda _e: (
+            self.mode_var.set(self._eng_rev.get(self.eng_cb_var.get(), "camoufox")),
+            self._on_mode_change(),
+        ))
+
+        nbtn(bar, "Show all", self.show_all, MUTED, padx=8, pady=2).pack(side="right", padx=2)
+        nbtn(bar, "Add nhiều", self.add_many, MUTED, padx=8, pady=2).pack(side="right", padx=2)
+        add1_btn = nbtn(bar, "+ Add 1 profile", self.add_profile, CORAL, padx=9, pady=2, font=FONT_B)
+        add1_btn.configure(bg="#f0fdf4", fg="#15803d", border="#2e9e5b")
+        add1_btn.pack(side="right", padx=2)
 
         self.search_var = tk.StringVar()
-        self.search_e = entry(bar, self.search_var, 22, "Tìm theo id|profile|email|proxy...")
-        self.search_e.pack(side="right", padx=6, ipady=2)
+        self.search_e = entry(bar, self.search_var, 18, "Tìm id|profile|email|proxy...")
+        self.search_e.pack(side="right", padx=5, ipady=2)
         self.search_e.bind("<KeyRelease>", lambda _e: self.refresh())
 
         self.threads_var = tk.StringVar(value=str(self.settings.get("threads", 5)))
-        sp = tk.Spinbox(bar, from_=1, to=30, width=3, textvariable=self.threads_var, bg=INPUT, fg=CYAN,
-                        buttonbackground=CARD, relief="flat", font=FONT_B, highlightthickness=1,
-                        highlightbackground=BORDER, command=self._save_ui_settings)
+        sp = tk.Spinbox(bar, from_=1, to=30, width=3, textvariable=self.threads_var, bg=INPUT, fg=FG,
+                        buttonbackground="#f0f0f0", relief="flat", font=FONT_B, highlightthickness=1,
+                        highlightbackground="#c4cbd4", command=self._save_ui_settings)
         sp.pack(side="right", padx=(3, 4))
         sp.bind("<FocusOut>", lambda _e: self._save_ui_settings())
-        label(bar, "Luồng:", MUTED, FONT_S, bg=CARD).pack(side="right")
+        label(bar, "Luồng:", FG, FONT_S, bg="#f8f9fa").pack(side="right")
 
-        f1, self.acc_tree = make_tree(acc_card, self.ACC_COLS, height=9)
-        f1.config(highlightthickness=0)
-        f1.pack(fill="both", expand=True)
+        def _acc_cell_style(col_key: str, text: str, is_sel: bool):
+            if col_key == "logged":
+                if text == "Yes":
+                    return (None, "#15803d" if not is_sel else "#111111")
+                if text in ("No", "Chưa"):
+                    return (None, "#dc2626" if not is_sel else "#111111")
+            return None
+
+        self.acc_tree = GridTable(
+            acc_card, self.ACC_COLS, height=11, rowheight=34,
+            show_avatar=True, avatar_col_title="Avt", avatar_col_width=46,
+            select_bg="#86c88a", select_fg="#111111",
+            cell_bg="#eeeeee", cell_alt_bg="#efefef", grid_color="#cfd4dc",
+            cell_color_fn=_acc_cell_style,
+        )
+        self.acc_tree.config(highlightthickness=0)
+        self.acc_tree.pack(fill="both", expand=True)
         for key, title, _ in self.ACC_COLS:
             self.acc_tree.heading(key, text=title, command=lambda k=key: self.sort_by(k))
-        self.acc_tree.tag_configure("no", foreground="#fb7185")
-        self.acc_tree.tag_configure("yes", foreground="#34d399")
-        self.acc_tree.tag_configure("off", foreground="#64748b")
-        self.acc_tree.tag_configure("odd", background="#161929")
+        self.acc_tree.tag_configure("no", foreground="#1a1a1a")
+        self.acc_tree.tag_configure("yes", foreground="#1a1a1a")
+        self.acc_tree.tag_configure("off", foreground="#8c959f")
+        self.acc_tree.tag_configure("even", background="#eeeeee")
+        self.acc_tree.tag_configure("odd", background="#efefef")
+        self.acc_tree.tag_configure("row_green", background="#86c88a", foreground="#111111")
+        self.acc_tree.tag_configure("row_yellow", background="#f8e5a0", foreground="#111111")
+        self.acc_tree.tag_configure("row_red", background="#f2b8b5", foreground="#111111")
+        self.acc_tree.tag_configure("row_purple", background="#dcd0f7", foreground="#111111")
+        self.acc_tree.tag_configure("row_blue", background="#b1d8dd", foreground="#111111")
         self.acc_tree.bind("<<TreeviewSelect>>", self._on_acc_select)
         self.acc_tree.bind("<Button-3>", self._acc_menu)
         self.acc_tree.bind("<Double-1>", lambda _e: self.edit_account())
-        paned.add(acc_card, minsize=180, stretch="always")
+        paned.add(acc_card, minsize=210, stretch="always")
 
-        # === Bottom Video Card ===
-        bottom = tk.Frame(paned, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
-        vb = tk.Frame(bottom, bg=CARD, padx=10, pady=7)
+        # === Bottom: Video Table Area ===
+        bottom = tk.Frame(paned, bg="#ffffff", highlightthickness=1, highlightbackground=BORDER)
+        vb = tk.Frame(bottom, bg="#f8f9fa", padx=8, pady=5)
         vb.pack(fill="x")
-        label(vb, "🎬 Bảng video", FG, FONT_B, bg=CARD).pack(side="left")
-        self.sel_lbl = label(vb, "  Đã chọn 0/0", CYAN, FONT_S, bg=CARD)
+        tk.Frame(bottom, bg=BORDER, height=1).pack(fill="x")
+        label(vb, "Bảng video", FG, ("Segoe UI", 10, "bold"), bg="#f8f9fa").pack(side="left")
+        self.sel_lbl = label(vb, "  Đã chọn 0/0", MUTED, FONT_S, bg="#f8f9fa")
         self.sel_lbl.pack(side="left")
 
+        nbtn(vb, "Xóa bảng", self.clear_table, RED, padx=8, pady=2).pack(side="right", padx=2)
         self.vsearch = tk.StringVar()
-        self.vsearch_e = entry(vb, self.vsearch, 26, "Tìm video theo tiêu đề trong bảng...")
-        self.vsearch_e.pack(side="left", padx=(18, 8), ipady=2)
+        self.vsearch_e = entry(vb, self.vsearch, 24, "Tìm video theo tiêu đề trong bảng...")
+        self.vsearch_e.pack(side="right", padx=(6, 6), ipady=2)
         self.vsearch_e.bind("<KeyRelease>", lambda _e: self.refresh_videos())
 
-        gbtn(vb, "⬆ Bắt đầu Upload", self.start_upload, width=142, height=28).pack(side="left", padx=3)
-        nbtn(vb, "◯ Dừng", self.stop_all, RED, padx=9, pady=2).pack(side="left", padx=2)
-        nbtn(vb, "🗑 Xóa bảng", self.clear_table, RED, padx=9, pady=2).pack(side="left", padx=2)
-
-        nbtn(vb, "🗑 Xóa lịch", self.clear_schedule, RED, padx=9, pady=2).pack(side="right", padx=2)
-        nbtn(vb, "📅 Lên lịch", self.auto_schedule, VIOLET, padx=9, pady=2).pack(side="right", padx=2)
-        nbtn(vb, "📁 Thư mục", self.pick_folder, GREEN, padx=9, pady=2).pack(side="right", padx=2)
+        nbtn(vb, "Xóa lịch", self.clear_schedule, RED, padx=8, pady=2).pack(side="right", padx=2)
+        nbtn(vb, "Lên lịch", self.auto_schedule, VIOLET, padx=8, pady=2).pack(side="right", padx=2)
+        nbtn(vb, "Edit Video", self.open_batch_video_edit, BLUE, padx=8, pady=2).pack(side="right", padx=2)
+        nbtn(vb, "Tải Video", self.open_multi_download, CYAN, padx=8, pady=2).pack(side="right", padx=2)
+        nbtn(vb, "Máy tính", self.pick_folder, GREEN, padx=8, pady=2).pack(side="right", padx=2)
+        nbtn(vb, "Dừng", self.stop_all, RED, padx=8, pady=2).pack(side="right", padx=2)
+        gbtn(vb, "▶ Bắt đầu Upload", self.start_upload, c1="#2e9e5b", c2="#25894d", width=132, height=25).pack(side="right", padx=(8, 4))
 
         vcols = [
-            ("stt", "STT", 40),
-            ("title", "Tiêu đề", 300),
-            ("dur", "Duration", 66),
-            ("vis", "Hiển thị", 72),
-            ("sched", "Lên lịch", 115),
-            ("acc", "Upload to", 140),
-            ("status", "Tình trạng", 90),
-            ("src", "Source", 76),
-            ("path", "File Path", 240),
+            ("stt", "STT", 42),
+            ("title", "Tiêu đề", 310),
+            ("dur", "Duration", 74),
+            ("vis", "Hiển thị", 76),
+            ("sched", "Lên lịch", 120),
+            ("acc", "Upload To", 140),
+            ("status", "Tình trạng", 95),
+            ("src", "Source", 82),
+            ("path", "File Path", 250),
             ("thumb", "Thumbnail Path", 150),
-            ("uid", "ID", 210),
+            ("uid", "ID", 200),
         ]
-        f2, self.vid_tree = make_tree(bottom, vcols, 8)
-        f2.config(highlightthickness=0)
-        f2.pack(fill="both", expand=True)
+        def _vid_cell_style(col_key: str, text: str, is_sel: bool):
+            if col_key == "vis" and text:
+                return ("#a8b0bb", "#111111")
+            return None
+
+        self.vid_tree = GridTable(
+            bottom, vcols, height=10, rowheight=27,
+            show_avatar=False,
+            select_bg="#86c88a", select_fg="#111111",
+            cell_bg="#eeeeee", cell_alt_bg="#efefef", grid_color="#cfd4dc",
+            cell_color_fn=_vid_cell_style,
+        )
+        self.vid_tree.config(highlightthickness=0)
+        self.vid_tree.pack(fill="both", expand=True)
+        self.vid_tree.tag_configure("even", background="#eeeeee")
+        self.vid_tree.tag_configure("odd", background="#efefef")
         for k, c in STATUS_COLORS.items():
             self.vid_tree.tag_configure(k, foreground=c)
         self.vid_tree.bind("<<TreeviewSelect>>", lambda _e: self._update_sel())
@@ -441,19 +474,19 @@ class App(tk.Tk):
         self.vid_tree.bind("<Delete>", lambda _e: self.delete_videos())
 
         self.empty_lbl = tk.Label(
-            f2, text="🎞\nChưa có video nào trong bảng\nBấm '📁 Thư mục' hoặc chuột phải tài khoản để nạp video",
-            bg=PANEL, fg=MUTED, font=FONT_B, justify="center",
+            self.vid_tree._body, text="Chưa có video nào trong bảng\nBấm 'Máy tính' hoặc 'Tải Video' để nạp video",
+            bg="#ffffff", fg=MUTED, font=FONT, justify="center",
         )
-        paned.add(bottom, minsize=180, stretch="always")
+        paned.add(bottom, minsize=200, stretch="always")
 
         # Collapsible Log Drawer
         self.log_visible = False
         self.log_frame = tk.Frame(t, bg=BG)
         self.log_text = tk.Text(
-            self.log_frame, height=5, bg="#07080d", fg="#a5f3fc", insertbackground=CYAN, relief="flat",
+            self.log_frame, height=5, bg="#ffffff", fg="#1f2328", insertbackground=CORAL, relief="flat",
             font=("Consolas", 8), highlightthickness=1, highlightbackground=BORDER,
         )
-        self.log_text.pack(fill="x", pady=(6, 4))
+        self.log_text.pack(fill="x", pady=(4, 2))
 
     # ------------------------------------------------------------ Tab 2: Auto YouTube -> TikTok (Modern 2-Card)
     def _build_tab2(self):
@@ -465,7 +498,7 @@ class App(tk.Tk):
         tk.Label(hero, text="⚡ AUTO REUP YOUTUBE → TIKTOK", bg=CARD, fg=CORAL, font=("Segoe UI", 12, "bold")).pack(side="left")
         label(hero, "  Tự động phát hiện video mới · Tải chất lượng cao · Render GPU >61s · Báo Telegram Realtime",
               MUTED, FONT_S, bg=CARD).pack(side="left", padx=6)
-        self.yt_badge = tk.Label(hero, text="● SẴN SÀNG", bg="#132a22", fg=GREEN, font=FONT_S,
+        self.yt_badge = tk.Label(hero, text="● SẴN SÀNG", bg="#dcfce7", fg=GREEN, font=FONT_S,
                                  highlightthickness=1, highlightbackground=GREEN, padx=8, pady=2)
         self.yt_badge.pack(side="right")
 
@@ -589,9 +622,9 @@ class App(tk.Tk):
         self.yt_tree.bind("<Delete>", lambda _e: self.delete_channel())
         self.yt_tree.bind("<Button-3>", self._yt_menu)
 
-        # Obsidian Terminal Console
+        # Light Log Console
         self.yt_log_text = tk.Text(
-            t, height=8, bg="#07080d", fg="#67e8f9", insertbackground=CYAN, relief="flat",
+            t, height=8, bg="#ffffff", fg="#1f2328", insertbackground=CORAL, relief="flat",
             font=("Consolas", 9), highlightthickness=1, highlightbackground=BORDER,
         )
         self.yt_log_text.pack(fill="x", pady=(0, 6))
@@ -620,9 +653,21 @@ class App(tk.Tk):
             s["threads"] = max(1, int(self.threads_var.get()))
         except ValueError:
             pass
-        s["browser_mode"] = "gpm"
+        s["browser_mode"] = self.mode_var.get()
+        if hasattr(self, "geoip_var"):
+            s["camoufox_geoip"] = bool(self.geoip_var.get())
         config.save(s)
         self.settings = s
+
+    def _on_mode_change(self):
+        self._save_ui_settings()
+        m = self.mode_var.get()
+        labels = {
+            "camoufox": "🦊 Camoufox (Firefox C++ Anti-Detect · Hỗ trợ Proxy & VPN GeoIP)",
+            "builtin": "🌐 K2D Chrome (Tích hợp - Nhẹ, không cần GPM)",
+            "gpm": "⚙ GPM API (Local)",
+        }
+        self.log(f"🌐 Đã chuyển chế độ trình duyệt sang: {labels.get(m, m)}")
 
     def _on_upload_done(self, ok: int, fail: int):
         messagebox.showinfo(
@@ -632,48 +677,67 @@ class App(tk.Tk):
         )
 
     def _pump(self):
+        had_log = False
         while not self.logq.empty():
             line = self.logq.get()
             self.log_text.insert("end", line + "\n")
-            self.log_text.see("end")
+            had_log = True
             mon = getattr(self, "monitor", None)
             if mon is not None and mon.winfo_exists():
                 mon.add_log(line)
+        if had_log:
+            self.log_text.see("end")
+        had_yt = False
         while not self.yt_logq.empty():
             line = self.yt_logq.get()
             self.yt_log_text.insert("end", line + "\n")
+            had_yt = True
+        if had_yt:
             self.yt_log_text.see("end")
 
-        self.activity_lbl.config(text=self.runner.activity[:85])
-        act_prefix = "Activity Upload:" if "Upload" in self.runner.activity else "Activity API:"
-        self.act_chk.config(text=act_prefix)
-        yt_on = self.yt.running
-        if hasattr(self, "yt_start_btn"):
-            self.yt_start_btn.config(
-                state="disabled" if yt_on else "normal",
-                bg="#1e2136" if yt_on else GREEN,
-                fg=MUTED if yt_on else "#061510",
-            )
-            self.yt_stop_btn.config(
-                bg=RED if yt_on else CARD,
-                fg="#ffffff" if yt_on else RED,
-            )
-            self.yt_badge.config(
-                text="● ĐANG CHẠY" if yt_on else "● SẴN SÀNG",
-                fg=CORAL if yt_on else GREEN,
-                highlightbackground=CORAL if yt_on else GREEN,
-                bg="#2b1220" if yt_on else "#132a22",
-            )
-        s = self.settings
-        n_acc = len(self.db.accounts())
-        self.status_lbl.config(
-            text=f"◈ K2D TOOL  |  Tổng tài khoản: {n_acc}  |  GPM: {s['gpm_base_url']}  |  Engine: {self.mode_var.get().upper()}  |  v{VERSION}"
-        )
         if self.dirty:
             self.dirty = False
             self.refresh()
             self.refresh_channels()
-        self.after(400, self._pump)
+
+        act = self.runner.activity[:42]
+        yt_on = self.yt.running
+        m = self.mode_var.get()
+        geo = bool(self.geoip_var.get())
+        s = self.settings
+        n_acc = self._cached_n_acc
+        state_key = (act, yt_on, m, geo, n_acc, s.get("gpm_base_url", ""))
+        if state_key != self._last_pump_state:
+            self._last_pump_state = state_key
+            self.activity_lbl.config(text=act)
+            self.act_lbl.config(text="Upload:" if "Upload" in act else "Trạng thái:")
+            if hasattr(self, "yt_start_btn"):
+                self.yt_start_btn.config(
+                    state="disabled" if yt_on else "normal",
+                    bg="#e2e8f0" if yt_on else GREEN,
+                    fg=MUTED if yt_on else "#ffffff",
+                )
+                self.yt_stop_btn.config(
+                    bg=RED if yt_on else "#ffffff",
+                    fg="#ffffff" if yt_on else RED,
+                )
+                self.yt_badge.config(
+                    text="● ĐANG CHẠY" if yt_on else "● SẴN SÀNG",
+                    fg=CORAL if yt_on else GREEN,
+                    highlightbackground=CORAL if yt_on else GREEN,
+                    bg="#dbeafe" if yt_on else "#dcfce7",
+                )
+            if m == "camoufox":
+                eng_txt = "🦊 Camoufox C++ (GeoIP)" if geo else "🦊 Camoufox C++"
+            elif m == "builtin":
+                eng_txt = "K2D Chrome (Tích hợp)"
+            else:
+                eng_txt = f"GPM ({s['gpm_base_url']})"
+            self.status_lbl.config(
+                text=f"◈ K2D TOOL  |  Tổng tài khoản: {n_acc}  |  Engine: {eng_txt}  |  v{VERSION}"
+            )
+        busy = self.runner.running or yt_on or had_log or had_yt
+        self.after(300 if busy else 700, self._pump)
 
     def _toggle_log(self):
         self.log_visible = not self.log_visible
@@ -715,6 +779,7 @@ class App(tk.Tk):
         self.acc_tree.delete(*self.acc_tree.get_children())
         kw = entry_val(self.search_e, self.search_var).lower()
         rows = self.db.accounts(self.project_var.get())
+        self._cached_n_acc = len(self.db.accounts())
         if self.sort_key and self.sort_key in self.SORT:
             rows = sorted(rows, key=self.SORT[self.sort_key], reverse=self.sort_rev)
 
@@ -738,15 +803,21 @@ class App(tk.Tk):
             tot_earned += float(a["earned"] or 0)
             tot_bal += float(a["balance"] or 0)
             base_tag = "off" if not a["enabled"] else ("no" if a["logged"] != "Yes" else "yes")
-            tags = (base_tag, "odd") if (shown_acc % 2 == 0) else (base_tag,)
+            row_col = (a["color_row"] or "").strip() if "color_row" in a.keys() else ""
+            if row_col in ("row_green", "row_yellow", "row_red", "row_purple", "row_blue"):
+                tags = (base_tag, row_col)
+            else:
+                tags = (base_tag, "odd") if (shown_acc % 2 == 0) else (base_tag, "even")
             ck = a["cookie"] or ""
             ck_short = (ck[:14] + "...") if len(ck) > 14 else ck
             up_dir = a["upload_dir"] or "Sẵn sàng"
-            self.acc_tree.insert("", "end", iid=str(a["id"]), tags=tags, values=(
+            avt_path = a["avt_path"] if "avt_path" in a.keys() else ""
+            avt_img = self._get_avatar_img(avt_path)
+            ins_kw = {"image": avt_img} if avt_img is not None else {}
+            self.acc_tree.insert("", "end", iid=str(a["id"]), text="", tags=tags, values=(
                 n,
-                "👤",
                 a["profile_name"] or "",
-                "✓ Yes" if a["logged"] == "Yes" else "✗ Chưa",
+                "Yes" if a["logged"] == "Yes" else "No",
                 a["proxy"] or "",
                 a["ptype"] or "http",
                 a["username"] or "",
@@ -771,7 +842,7 @@ class App(tk.Tk):
                 a["vat"] or "No",
                 a["vvp"] or 0,
                 a["paypal"] or "No",
-            ))
+            ), **ins_kw)
 
         # Cập nhật 4 thẻ KPI tổng quan
         if hasattr(self, "kpis"):
@@ -811,21 +882,65 @@ class App(tk.Tk):
             sel = len(self.acc_tree.selection())
             self.acc_sel_lbl.config(text=f"Chọn: {sel}/{total}", fg=CORAL if sel > 1 else CYAN)
 
-    def _duration(self, path: str) -> str:
-        if path in self._dur_cache:
-            return self._dur_cache[path]
-        out = ""
+    def _probe_duration_sync(self, path: str) -> str:
+        """Đọc thời lượng video bằng ffprobe ở chế độ ẨN (không bao giờ nháy cửa sổ CMD)."""
         ff = shutil.which("ffprobe")
-        if ff and Path(path).exists():
-            try:
-                r = subprocess.run([ff, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
-                                   capture_output=True, timeout=8)
-                sec = int(float(r.stdout.decode().strip() or 0))
-                out = f"{sec // 60:02d}:{sec % 60:02d}"
-            except Exception:
-                out = ""
-        self._dur_cache[path] = out
-        return out
+        if not ff or not Path(path).exists():
+            return ""
+        try:
+            cf = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
+            r = subprocess.run(
+                [ff, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                capture_output=True, timeout=8, creationflags=cf,
+            )
+            sec = int(float(r.stdout.decode(errors="ignore").strip() or 0))
+            return f"{sec // 60:02d}:{sec % 60:02d}" if sec >= 0 else ""
+        except Exception:
+            return ""
+
+    def _probe_durations_bg(self, pending: list[tuple[str, str]]) -> None:
+        """Đọc ngầm thời lượng các video chưa có cache rồi điền dần ngay vào cột Duration trong bảng."""
+        if not pending:
+            return
+        if not hasattr(self, "_dur_inflight"):
+            self._dur_inflight: set[str] = set()
+        todo = [(iid, p) for iid, p in pending if p not in self._dur_cache and p not in self._dur_inflight]
+        if not todo:
+            return
+        for _, p in todo:
+            self._dur_inflight.add(p)
+
+        def _worker():
+            from concurrent.futures import ThreadPoolExecutor
+
+            def _one(item: tuple[str, str]) -> tuple[str, str, str]:
+                iid, path = item
+                dur = self._probe_duration_sync(path)
+                self._dur_cache[path] = dur
+                self._dur_inflight.discard(path)
+                return iid, path, dur
+
+            def _apply_batch(batch: list[tuple[str, str, str]]):
+                if not self.winfo_exists():
+                    return
+                for iid, _path, dur in batch:
+                    if self.vid_tree.exists(iid):
+                        vals = list(self.vid_tree.item(iid, "values") or ())
+                        if len(vals) > 2:
+                            vals[2] = dur
+                            self.vid_tree.item(iid, values=vals)
+
+            batch: list[tuple[str, str, str]] = []
+            with ThreadPoolExecutor(max_workers=4) as ex:
+                for res in ex.map(_one, todo):
+                    batch.append(res)
+                    if len(batch) >= 6:
+                        chunk, batch = batch, []
+                        self.after(0, _apply_batch, chunk)
+            if batch:
+                self.after(0, _apply_batch, batch)
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def refresh_videos(self):
         accs = self.selected_accounts()
@@ -844,13 +959,24 @@ class App(tk.Tk):
         sel = set(self.vid_tree.selection())
         self.vid_tree.delete(*self.vid_tree.get_children())
         st_map = {"pending": "Sẵn sàng", "running": "Đang đăng", "done": "Hoàn tất", "failed": "Lỗi", "blocked": "Bị chặn"}
+        need_probe: list[tuple[str, str]] = []
         for n, v in enumerate(rows, 1):
             title = v["caption"] or Path(v["path"]).name
             up_to = v["username"] or v["profile_name"] or ""
-            self.vid_tree.insert("", "end", iid=str(v["id"]), tags=(v["status"],), values=(
+            stripe = "odd" if (n % 2 == 0) else "even"
+            iid = str(v["id"])
+            if len(rows) <= 300:
+                if v["path"] in self._dur_cache:
+                    dur_txt = self._dur_cache[v["path"]]
+                else:
+                    dur_txt = "..."
+                    need_probe.append((iid, v["path"]))
+            else:
+                dur_txt = self._dur_cache.get(v["path"], "")
+            self.vid_tree.insert("", "end", iid=iid, tags=(v["status"], stripe), values=(
                 n,
                 title,
-                self._duration(v["path"]) if len(rows) <= 180 else "",
+                dur_txt,
                 {"public": "PUBLIC", "friends": "FRIENDS", "private": "PRIVATE"}.get(v["privacy"], "PUBLIC"),
                 v["schedule_at"] or "",
                 up_to,
@@ -869,13 +995,15 @@ class App(tk.Tk):
             self.empty_lbl.place_forget()
         else:
             self.empty_lbl.place(relx=0.5, rely=0.5, anchor="center")
+        if need_probe:
+            self._probe_durations_bg(need_probe)
 
     def _update_sel(self):
         self.sel_lbl.config(text=f"  Đã chọn {len(self.vid_tree.selection())}/{getattr(self, 'total_videos', 0)}")
 
     # ------------------------------------------------- menu bar actions
     def _popup(self, widget, items):
-        m = tk.Menu(self, tearoff=0, bg=CARD, fg=FG, activebackground="#2d1f4d", activeforeground="#fff",
+        m = tk.Menu(self, tearoff=0, bg="#ffffff", fg=FG, activebackground="#86c88a", activeforeground="#111111",
                     font=FONT, bd=0)
         for it in items:
             if it is None:
@@ -886,7 +1014,6 @@ class App(tk.Tk):
 
     def menu_api(self, w):
         self._popup(w, [
-            ("⚙ Cấu hình GPM / Hệ thống...", self.open_settings),
             ("🍪 Import cookie cho tài khoản đã chọn...", self.import_cookie),
             ("🔄 Đồng bộ toàn bộ profile từ GPM", self.show_all),
         ])
@@ -896,19 +1023,18 @@ class App(tk.Tk):
 
     def show_help(self, _w=None):
         messagebox.showinfo("Hướng dẫn sử dụng K2D TOOL v2.0", (
-            "1. Mở phần mềm GPM Login trên máy, sau đó vào Cài đặt hệ thống > Test kết nối GPM để kiểm tra.\n"
-            "2. Bấm '+ Add 1 profile', 'Add nhiều' (định dạng | tùy chỉnh) hoặc 'Show all' đồng bộ từ GPM.\n"
-            "3. Chuột phải tài khoản > 7. Đăng nhập tự động (Cookie / Email+Pass / 2FA / Hotmail OTP).\n"
-            "4. Chuột phải để dùng đủ 28 chức năng: Quét chỉ số, Quét VVP, Check BKT, KYC, QG, Doanh thu, "
-            "PayPal bypass OTP, Auto Appeal, Xuất TXT, Thùng rác Video 30 ngày...\n"
-            "5. Bấm '📁 Thư mục' nạp video -> chuột phải bảng video > 'Chọn kênh upload' để rải video -> "
-            "'Load các video vào hàng chờ' -> bấm '⬆ Bắt đầu Upload' theo dõi split-screen!\n"
-            "6. Mục 'Auto YouTube → TikTok': thêm YouTube API v3 Keys (tự xoay & khóa 24h), bật GPU VGA + "
-            "Shorts >60s + Telegram Bot, thêm kênh YouTube -> bấm 'BẮT ĐẦU THEO DÕI'."
+            "1. Chọn trình duyệt ở góc phải thanh Dự án: 🦊 Camoufox (Firefox C++ miễn phí, hỗ trợ Proxy & VPN GeoIP), "
+            "🌐 K2D Chrome hoặc ⚙ GPM API.\n"
+            "2. Bấm 'Add 1 profile', 'Add nhiều' hoặc 'Nhập / Xuất Excel' để thêm tài khoản; gán Proxy từ 'Kho Proxy'.\n"
+            "3. Chuột phải tài khoản > 'Mở Trình Duyệt' đăng nhập trực tiếp -> đóng cửa sổ là tự lưu Cookie!\n"
+            "4. Quét chỉ số kênh (tự lấy Avatar + Views 30d + Follow + View) và toàn bộ mục '💰 TikTok Beta & Kiếm tiền' "
+            "(BKT, KYC, QG, Doanh thu, PayPal, Kháng cáo) chạy thuần HTTP siêu tốc.\n"
+            "5. Ở Bảng video: nạp file ('Máy tính') hoặc tải đa nguồn ('Tải Video') -> 'Edit Video' (FFmpeg GPU / >61s) "
+            "-> chuột phải 'Chọn kênh upload' -> '▶ Bắt đầu Upload'!"
         ))
 
     def cleanup_browsers(self, _w=None):
-        n = LOCAL.stop_all()
+        n = LOCAL.stop_all() + CAMOUFOX.stop_all()
         caches = clean_browser_cache()
         removed = 0
         for f in SCREENSHOT_DIR.glob("*.png"):
@@ -927,6 +1053,18 @@ class App(tk.Tk):
         self.settings = config.load()
         self.refresh()
 
+    def arrange_browsers(self):
+        s = config.load()
+        n = LOCAL.arrange_windows(
+            cols=int(s.get("browser_grid_cols") or 0),
+            win_w=int(s.get("browser_win_w") or 0),
+            win_h=int(s.get("browser_win_h") or 0),
+        )
+        if n:
+            self.log(f"📐 Đã xếp gọn {n} cửa sổ Chrome thành lưới không đè lên nhau.")
+        else:
+            messagebox.showinfo("Xếp cửa sổ Chrome", "Chưa có cửa sổ K2D Chrome nào đang mở.")
+
     # ----------------------------------------------------------- projects
     def new_project(self):
         d = FormDlg(self, "Tạo dự án mới", [("name", "Tên dự án mới:", "")], "Tạo").result
@@ -937,16 +1075,6 @@ class App(tk.Tk):
             self.project_var.set(d["name"])
             self.refresh()
             self.log(f"+ Đã tạo dự án '{d['name']}'")
-
-    def save_project(self):
-        name = self.project_var.get()
-        rows = [dict(a) for a in self.db.accounts(name)]
-        out = config.DATA_DIR / "projects"
-        out.mkdir(exist_ok=True)
-        safe = name.replace("/", "_").replace("\\", "_")
-        f = out / f"{safe}.json"
-        f.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-        messagebox.showinfo("Lưu dự án", f"Đã lưu dự án '{name}' ({len(rows)} tài khoản) vào:\n{f}")
 
     def delete_project(self):
         name = self.project_var.get()
@@ -1004,10 +1132,15 @@ class App(tk.Tk):
                     pid = self._gpm().create_profile(d["profile_name"], self._raw_proxy(d["proxy"], d["ptype"])).id
                 else:
                     pid = "local-" + uuid.uuid4().hex[:10]
+                    load_or_create_fingerprint(pid)
+                    if mode == "camoufox":
+                        load_or_create_camoufox_fp(pid)
             project = self.project_var.get() if self.project_var.get() != "Tất cả" else "Dự án mặc định"
             name = d.pop("profile_name")
-            self.db.add_account(pid, name, project=project, browser_type="gpm", **d)
-            self.log(f"+ Đã thêm hồ sơ {name}")
+            btype = "local" if (mode in ("camoufox", "builtin") or pid.startswith("local-")) else "gpm"
+            self.db.add_account(pid, name, project=project, browser_type=btype, **d)
+            eng_lbl = "Camoufox C++" if mode == "camoufox" else ("K2D Chrome" if btype == "local" else "GPM")
+            self.log(f"+ Đã thêm hồ sơ {name} ({eng_lbl})")
         except GPMError as e:
             messagebox.showerror("GPM", str(e))
         self.refresh()
@@ -1047,32 +1180,61 @@ class App(tk.Tk):
             self.db.update_account(ids[0], cookie=txt)
             self.refresh()
 
-    # --------------------------------------------------- 28-item Account Context Menu!
+    # --------------------------------------------------- Streamlined TikTok Beta Account Context Menu
     def _acc_menu(self, event):
         row = self.acc_tree.identify_row(event.y)
         if row and row not in self.acc_tree.selection():
             self.acc_tree.selection_set(row)
 
-        m = tk.Menu(self, tearoff=0, bg=CARD, fg=FG, activebackground="#2d1f4d",
-                    activeforeground="#fff", font=FONT, bd=1)
+        def _sub(parent):
+            return tk.Menu(parent, tearoff=0, bg="#ffffff", fg=FG,
+                           activebackground="#86c88a", activeforeground="#111111", font=FONT)
 
-        sort_m = tk.Menu(m, tearoff=0, bg=CARD, fg=FG, activebackground="#2d1f4d", activeforeground="#fff", font=FONT)
-        for lbl_s, k, rev in (
-            ("Theo tên hồ sơ (A-Z)", "name", False),
-            ("Theo Logged (Yes trước)", "logged", False),
-            ("Theo Views 30d (Cao → Thấp)", "v30", True),
-            ("Theo Follow (Cao → Thấp)", "follow", True),
-            ("Theo Tổng View (Cao → Thấp)", "views", True),
-            ("Theo Tổng Like (Cao → Thấp)", "likes", True),
-            ("Theo Quốc gia (QG)", "qg", False),
-            ("Theo Doanh thu ($Earned)", "earned", True),
-            ("Theo Số dư ($Balance)", "balance", True),
-            ("Theo KYC", "kyc", False),
-            ("Theo Tình trạng", "status", False),
+        m = _sub(self)
+        m.config(bd=1)
+        run = self.run_task
+
+        # Submenu 1: TikTok Beta & Kiếm tiền (gom gọn toàn bộ chức năng Creator Rewards)
+        beta_m = _sub(m)
+        for item in (
+            ("🎯 Check tình trạng Bật Kiếm Tiền (BKT)", lambda: run("check_bkt")),
+            ("⚡ Gửi đơn đăng ký Bật Kiếm Tiền", lambda: run("apply_bkt")),
+            ("🪪 Check tình trạng KYC (Xác minh danh tính)", lambda: run("check_kyc")),
+            ("🌍 Check Quốc gia tài khoản (QG)", lambda: run("country")),
+            ("💵 Quét Doanh thu & Số dư ($Earned / $Balance)", lambda: run("scan_revenue")),
+            None,
+            ("🔍 Check tài khoản PayPal liên kết", lambda: run("check_paypal")),
+            ("💳 Thêm liên kết PayPal (Bypass OTP)", lambda: run("link_paypal")),
+            ("💲 Cài đặt Min Pay rút tiền", self.set_min_pay),
+            None,
+            ("🛡 Kháng cáo Kênh / Video (Auto Appeal)", self.open_auto_appeal),
+            ("⚠ Rút khỏi Quỹ Kiếm Tiền (Opt-out)", self.opt_out_crp),
         ):
-            sort_m.add_command(label=lbl_s, command=lambda k=k, r=rev: self.sort_by(k, r))
+            if item is None:
+                beta_m.add_separator()
+            else:
+                beta_m.add_command(label=item[0], command=item[1])
 
-        copy_m = tk.Menu(m, tearoff=0, bg=CARD, fg=FG, activebackground="#2d1f4d", activeforeground="#fff", font=FONT)
+        # Submenu 2: Hồ sơ & Trình duyệt
+        prof_m = _sub(m)
+        for item in (
+            ("📐 Xếp gọn cửa sổ Chrome (Không đè nhau)", self.arrange_browsers),
+            ("✏ Sửa thông tin tài khoản", self.edit_account),
+            ("🔑 Đăng nhập TikTok tự động", lambda: run("auto_login")),
+            ("📧 Đăng nhập Hotmail tự động", lambda: run("hotmail_login")),
+            None,
+            ("👤 Đổi Tên / Bio / Avatar hàng loạt", self.open_bulk_edit_profile),
+            ("🔒 Đổi Riêng tư TK / Ẩn Video hàng loạt", self.open_bulk_privacy),
+            ("🎲 Random Fingerprint (Camoufox / Chrome)", self.randomize_fingerprints),
+            ("🗑 Thùng rác Video TikTok (30 ngày)", self.open_video_trash),
+        ):
+            if item is None:
+                prof_m.add_separator()
+            else:
+                prof_m.add_command(label=item[0], command=item[1])
+
+        # Submenu 3: Copy thông tin
+        copy_m = _sub(m)
         for lbl_c, k in (
             ("Copy ID TikTok", "username"),
             ("Copy Link Kênh", "channel_url"),
@@ -1083,43 +1245,47 @@ class App(tk.Tk):
         ):
             copy_m.add_command(label=lbl_c, command=lambda k=k: self.copy_field(k))
 
-        run = self.run_task
-        n_sel = len(self.selected_accounts())
-        multi_tag = f"  [{n_sel} kênh]" if n_sel > 1 else ""
+        # Submenu 4: Đánh dấu màu dòng
+        color_m = _sub(m)
+        for lbl_col, tag_col in (
+            ("🟢 Xanh lá (Kênh ngon / BKT)", "row_green"),
+            ("🟡 Vàng (Đang nuôi / Chờ duyệt)", "row_yellow"),
+            ("🔴 Đỏ (Cảnh báo / Dính gậy)", "row_red"),
+            ("🟣 Tím (VIP / Ưu tiên)", "row_purple"),
+            ("🔵 Xanh ngọc (Mới tạo)", "row_blue"),
+            ("⬜ Xóa màu đánh dấu", ""),
+        ):
+            color_m.add_command(label=lbl_col, command=lambda tc=tag_col: self.set_row_color(tc))
+
+        # Submenu 5: Xuất / Nhập dữ liệu (gom TXT + Excel + CSV về 1 mối)
+        io_m = _sub(m)
+        io_m.add_command(label="📄 Xuất thông tin tài khoản (TXT)...", command=self.export_txt)
+        io_m.add_command(label="📊 Xuất danh sách ra Excel (.xlsx)...", command=self.export_excel)
+        io_m.add_command(label="📑 Xuất danh sách ra CSV (.csv)...", command=self.export_csv)
+        io_m.add_separator()
+        io_m.add_command(label="📥 Nhập tài khoản từ Excel / CSV...", command=self.import_excel)
+
         items = [
-            (f"1. 📊 Thống kê video kênh (Bảng chi tiết){multi_tag}", lambda: self.open_profile_data(tab=1)),
-            (f"2. 📈 Quét chỉ số kênh (Views 30d, Follow, Tổng View, Video, Tym){multi_tag}", lambda: run("full")),
-            (f"3. 🔍 Quét tình trạng Logged (Check Login: Yes / No){multi_tag}", lambda: run("check")),
-            (f"4. ⚠ Quét video vi phạm (VVP){multi_tag}", lambda: self.open_profile_data(tab=2, rescan=True)),
-            ("5. 🗑 Xóa video trên kênh", lambda: self.open_profile_data(tab=0)),
-            ("6. ✏ Sửa thông tin tài khoản", self.edit_account),
-            (f"7. 🔑 Đăng nhập tự động{multi_tag}", lambda: run("auto_login")),
-            (f"8. 📧 Đăng nhập Hotmail tự động (Lưu session){multi_tag}", lambda: run("hotmail_login")),
-            (f"9. 🌐 Mở Chrome Profile{multi_tag}", lambda: run("open")),
-            ("🗂 Sắp xếp danh sách tài khoản", sort_m),
+            ("🌐 Mở Trình Duyệt (Đăng nhập trực tiếp)", lambda: run("open")),
+            ("🍪 Lấy Cookie từ Trình duyệt đang mở", lambda: run("sync_cookie_from_browser")),
             None,
-            (f"10. ⚡ Gửi đơn đăng ký bật kiếm tiền{multi_tag}", lambda: run("apply_bkt")),
-            (f"11. 🎯 Check tình trạng Bật Kiếm Tiền (API){multi_tag}", lambda: run("check_bkt")),
-            (f"12. 🪪 Check tình trạng KYC (Xác minh danh tính){multi_tag}", lambda: run("check_kyc")),
-            (f"13. 🌍 Check quốc gia tài khoản (Country / QG){multi_tag}", lambda: run("country")),
-            (f"14. 🛡 Kháng cáo Kênh / Video (Auto Appeal){multi_tag}", self.open_auto_appeal),
-            (f"15. ⚠ Rút khỏi Quỹ Kiếm Tiền (Opt-out Creator Rewards){multi_tag}", self.opt_out_crp),
-            (f"16. 💰 Quét Doanh Thu Số Dư ($Earned / $Balance){multi_tag}", lambda: run("scan_revenue")),
-            (f"17. 💵 Cài đặt Min Pay rút tiền (Payout Threshold){multi_tag}", self.set_min_pay),
+            ("📈 Quét chỉ số kênh (Avt, Views 30d, Follow, View)", lambda: run("full")),
+            ("🔍 Check Login (Yes / No)", lambda: run("check")),
+            ("📊 Quản lý Video & VVP trên kênh", lambda: self.open_profile_data(tab=1)),
             None,
-            (f"18. 🔗 Cài đặt Proxy hàng loạt{multi_tag}", self.bulk_proxy),
-            (f"19. 📂 Chuyển tài khoản sang dự án khác{multi_tag}", self.set_project),
-            (f"20. 💳 Thêm liên kết vào paypal{multi_tag}", lambda: run("link_paypal")),
-            (f"21. 🔍 Check tài khoản PayPal liên kết (API){multi_tag}", lambda: run("check_paypal")),
+            ("💰 TikTok Beta & Kiếm tiền", beta_m),
+            ("🔧 Hồ sơ & Trình duyệt", prof_m),
             None,
-            (f"22. 📋 Copy thông tin{multi_tag}", copy_m),
-            (f"23. 📤 Xuất thông tin tài khoản (TXT){multi_tag}", self.export_txt),
-            (f"24. 📁 Đặt Thư mục Upload riêng{multi_tag}", self.set_upload_dir),
-            (f"25. 📂 Load Video Folder Riêng{multi_tag}", self.load_folder_picker),
+            ("🔗 Cài đặt Proxy hàng loạt", self.bulk_proxy),
+            ("📂 Chuyển sang dự án khác", self.set_project),
+            ("📁 Đặt Thư mục Upload riêng", self.set_upload_dir),
+            ("📥 Nạp Video từ Folder riêng", self.load_folder_picker),
             None,
-            (f"26. 🔄 Cập nhật lại ID kênh{multi_tag}", lambda: run("update_id")),
-            ("27. 🗑 Mở Thùng Rác Video TikTok (30 ngày)", self.open_video_trash),
-            (f"28. ❌ Xóa bỏ tài khoản (Bỏ vào Thùng rác){multi_tag}", self.delete_accounts),
+            ("🎨 Đánh dấu màu dòng", color_m),
+            ("📋 Copy thông tin", copy_m),
+            ("📤 Xuất / Nhập dữ liệu (TXT / Excel)", io_m),
+            None,
+            ("❌ Xóa tài khoản (vào Thùng rác)", self.delete_accounts),
         ]
         for it in items:
             if it is None:
@@ -1223,6 +1389,174 @@ class App(tk.Tk):
             messagebox.showinfo("Xuất TXT", "Không có tài khoản nào để xuất.")
             return
         ExportTxtDlg(self, accs)
+
+    # ------------------------------------------------- Pro Features (Excel / Proxy / Edit Video / Download / Profile / Privacy / Row Color)
+    def menu_excel(self, w):
+        self._popup(w, [
+            ("📥 Nhập tài khoản từ Excel (.xlsx / .csv)...", self.import_excel),
+            ("📤 Xuất danh sách tài khoản ra Excel (.xlsx)...", self.export_excel),
+            ("📄 Xuất danh sách tài khoản ra CSV (.csv)...", self.export_csv),
+        ])
+
+    def _target_accounts_for_export(self):
+        ids = self.selected_accounts()
+        accs = [self.db.account(i) for i in ids] if ids else self.db.accounts(self.project_var.get())
+        return [a for a in accs if a]
+
+    def export_excel(self):
+        accs = self._target_accounts_for_export()
+        if not accs:
+            messagebox.showinfo("Xuất Excel", "Không có tài khoản nào để xuất.")
+            return
+        fp = filedialog.asksaveasfilename(
+            title="Xuất danh sách tài khoản ra Excel (.xlsx)",
+            defaultextension=".xlsx",
+            initialfile=f"k2d_accounts_{datetime.now():%Y%m%d_%H%M}.xlsx",
+            filetypes=[("Excel Workbook (*.xlsx)", "*.xlsx")],
+        )
+        if not fp:
+            return
+        try:
+            export_accounts_excel(fp, accs)
+            self.log(f"📊 Đã xuất {len(accs)} tài khoản ra Excel: {fp}")
+            messagebox.showinfo("Xuất Excel thành công", f"Đã xuất {len(accs)} tài khoản ra file:\n{fp}")
+        except Exception as e:
+            messagebox.showerror("Lỗi xuất Excel", str(e))
+
+    def export_csv(self):
+        accs = self._target_accounts_for_export()
+        if not accs:
+            messagebox.showinfo("Xuất CSV", "Không có tài khoản nào để xuất.")
+            return
+        fp = filedialog.asksaveasfilename(
+            title="Xuất danh sách tài khoản ra CSV",
+            defaultextension=".csv",
+            initialfile=f"k2d_accounts_{datetime.now():%Y%m%d_%H%M}.csv",
+            filetypes=[("CSV UTF-8 (*.csv)", "*.csv")],
+        )
+        if not fp:
+            return
+        try:
+            export_accounts_csv(fp, accs)
+            self.log(f"📄 Đã xuất {len(accs)} tài khoản ra CSV: {fp}")
+            messagebox.showinfo("Xuất CSV thành công", f"Đã xuất {len(accs)} tài khoản ra file:\n{fp}")
+        except Exception as e:
+            messagebox.showerror("Lỗi xuất CSV", str(e))
+
+    def import_excel(self):
+        fp = filedialog.askopenfilename(
+            title="Chọn file Excel (.xlsx) hoặc CSV (.csv) chứa tài khoản",
+            filetypes=[("Excel / CSV", "*.xlsx *.csv"), ("Excel (*.xlsx)", "*.xlsx"), ("CSV (*.csv)", "*.csv")],
+        )
+        if not fp:
+            return
+        try:
+            items = import_accounts_spreadsheet(fp)
+        except Exception as e:
+            messagebox.showerror("Lỗi đọc file", f"Không đọc được file:\n{e}")
+            return
+        if not items:
+            messagebox.showwarning("File trống", "Không tìm thấy dòng tài khoản hợp lệ nào trong file.")
+            return
+        create_gpm = False
+        if self.mode_var.get() == "gpm":
+            create_gpm = messagebox.askyesno(
+                "Nhập Excel / CSV",
+                f"Đọc được {len(items)} tài khoản từ file.\n\n"
+                "Tự động tạo Profile mới trên GPM cho từng tài khoản?\n"
+                "(Chọn 'No' để tạo profile K2D Browser tích hợp trên máy)",
+            )
+        cur_proj = self.project_var.get()
+        default_proj = cur_proj if cur_proj != "Tất cả" else "Dự án mặc định"
+        added = 0
+        for row in items:
+            uname = row.get("username", "").lstrip("@")
+            email = row.get("email", "")
+            name = row.get("profile_name") or uname or (email.split("@")[0] if email else f"Acc_{added + 1}")
+            px = row.get("proxy", "")
+            pt = row.get("ptype", "http") or "http"
+            proj = row.get("project") or default_proj
+            self.db.create_project(proj)
+            pid = ""
+            if create_gpm:
+                try:
+                    pid = self._gpm().create_profile(name, self._raw_proxy(px, pt)).id
+                except Exception:
+                    pid = ""
+            if not pid:
+                pid = "local-" + uuid.uuid4().hex[:10]
+                load_or_create_fingerprint(pid)
+            extra = {k: v for k, v in row.items() if k not in ("profile_name", "project", "profile_id")}
+            extra["username"] = uname
+            extra["ptype"] = pt
+            btype = "local" if pid.startswith("local-") else "gpm"
+            self.db.add_account(pid, name, project=proj, browser_type=btype, **extra)
+            added += 1
+        self.refresh()
+        self.log(f"📥 Đã nhập thành công {added} tài khoản từ {Path(fp).name}")
+        messagebox.showinfo("Nhập thành công", f"Đã nhập {added} tài khoản từ:\n{Path(fp).name}")
+
+    def set_row_color(self, color_tag: str):
+        ids = self.selected_accounts()
+        if not ids:
+            return
+        for i in ids:
+            self.db.update_account(i, color_row=color_tag)
+        self.refresh()
+        self.log(f"🎨 Đã {'gắn màu' if color_tag else 'xóa màu'} cho {len(ids)} dòng tài khoản")
+
+    def randomize_fingerprints(self):
+        ids = self.selected_accounts()
+        if not ids:
+            messagebox.showinfo("Random Fingerprint", "Chọn ít nhất 1 tài khoản trước.")
+            return
+        use_cf = self.mode_var.get() == "camoufox"
+        lines = []
+        for i in ids:
+            a = self.db.account(i)
+            if not a:
+                continue
+            pid = str(a["profile_id"])
+            if use_cf:
+                cfp = randomize_camoufox_fp(pid)
+                randomize_fingerprint(pid)
+                lines.append(f"• {a['profile_name']}: [Camoufox C++] {summarize_fp(cfp)}")
+            else:
+                fp = randomize_fingerprint(pid)
+                lines.append(f"• {a['profile_name']}: {fp['webgl_renderer'][:46]} | {fp['hardware_concurrency']} CPU | {fp['device_memory']}GB")
+        self.log(f"🎲 Đã Random Fingerprint mới cho {len(lines)} profile")
+        messagebox.showinfo("Random Fingerprint thành công", "\n".join(lines[:10]) + ("\n..." if len(lines) > 10 else ""))
+
+    def open_proxy_store(self, _w=None):
+        ProxyStoreDlg(self)
+
+    def open_multi_download(self, _w=None):
+        MultiDownloadDlg(self)
+
+    def open_batch_video_edit(self, _w=None):
+        vids = self.selected_videos() or [int(i) for i in self.vid_tree.get_children()]
+        if not vids:
+            messagebox.showinfo("Edit Video", "Chưa có video nào trong bảng để chỉnh sửa.\nHãy nạp thư mục video hoặc tải video trước.")
+            return
+        BatchVideoEditDlg(self, vids)
+
+    def open_bulk_edit_profile(self):
+        ids = self.selected_accounts()
+        if not ids:
+            messagebox.showinfo("Đổi thông tin hồ sơ", "Hãy chọn ít nhất 1 tài khoản trước.")
+            return
+        res = BulkEditProfileDlg(self, ids).result
+        if res:
+            self.run_task("bulk_edit_profile", extra=res)
+
+    def open_bulk_privacy(self):
+        ids = self.selected_accounts()
+        if not ids:
+            messagebox.showinfo("Riêng tư hàng loạt", "Hãy chọn ít nhất 1 tài khoản trước.")
+            return
+        res = BulkPrivacyDlg(self, len(ids)).result
+        if res:
+            self.run_task(res["task"], extra=res["extra"])
 
     def set_upload_dir(self):
         ids = self.selected_accounts()
@@ -1358,22 +1692,20 @@ class App(tk.Tk):
         row = self.vid_tree.identify_row(event.y)
         if row and row not in self.vid_tree.selection():
             self.vid_tree.selection_set(row)
-        m = tk.Menu(self, tearoff=0, bg=CARD, fg=FG, activebackground="#2d1f4d",
-                    activeforeground="#fff", font=FONT, bd=1)
+        m = tk.Menu(self, tearoff=0, bg="#ffffff", fg=FG, activebackground="#86c88a",
+                    activeforeground="#111111", font=FONT, bd=1)
         items = [
-            ("✏ Thay đổi tiêu đề video", self.edit_video),
-            ("📝 Thay đổi tiêu đề hàng loạt", self.batch_edit_title),
+            ("✏ Đổi tiêu đề video", self.edit_video),
+            ("📝 Đổi tiêu đề hàng loạt", self.batch_edit_title),
             None,
-            ("🚀 Load các video vào hàng chờ", self.load_videos_to_queue),
-            ("👤 Chọn kênh upload (Upload to)", self.assign_channel_upload),
-            ("🎬 Render Shorts > 61s (GPU VGA)", self.render_selected_61s),
-            ("📅 Đặt lịch upload (Lên lịch)", self.auto_schedule),
-            ("🗑 Xóa lịch đã đặt (Xóa sạch lịch)", self.clear_schedule),
+            ("👤 Chọn kênh upload (Upload To)", self.assign_channel_upload),
+            ("🚀 Đưa vào hàng chờ upload", self.load_videos_to_queue),
+            ("✨ Edit / Render Video (FFmpeg GPU & >61s)...", self.open_batch_video_edit),
+            ("📅 Đặt lịch upload", self.auto_schedule),
+            ("🗑 Xóa lịch đã đặt", self.clear_schedule),
             None,
-            ("👁 Đổi chế độ hiển thị (PUBLIC/PRIVATE)", self.toggle_video_privacy),
-            ("🌐 Đổi Quyền Riêng Tư (TikTok Studio API)", lambda: self.open_profile_data(tab=0)),
-            ("🗑 Xóa Video Kênh (TikTok Studio API)", lambda: self.open_profile_data(tab=0)),
-            ("📂 Mở thư mục chứa file video", self.open_video_folder),
+            ("👁 Đổi hiển thị (PUBLIC / PRIVATE / FRIENDS)", self.toggle_video_privacy),
+            ("📂 Mở thư mục chứa file", self.open_video_folder),
             None,
             ("❌ Xóa video khỏi bảng", self.delete_videos),
         ]
@@ -1597,7 +1929,7 @@ class App(tk.Tk):
         row = self.yt_tree.identify_row(event.y)
         if row and row not in self.yt_tree.selection():
             self.yt_tree.selection_set(row)
-        m = tk.Menu(self, tearoff=0, bg=CARD, fg=FG, activebackground="#2d1f4d", activeforeground="#fff", font=FONT)
+        m = tk.Menu(self, tearoff=0, bg="#ffffff", fg=FG, activebackground="#86c88a", activeforeground="#111111", font=FONT)
         m.add_command(label="✏ Sửa kênh", command=self.edit_channel)
         m.add_command(label="⟳ Quét ngay", command=self.scan_now)
         m.add_command(label="🗑 Xóa kênh", command=self.delete_channel)
@@ -1706,6 +2038,7 @@ class App(tk.Tk):
         config.save(s)
         if self.clean_var.get():
             LOCAL.stop_all()
+            CAMOUFOX.stop_all()
             clean_browser_cache()
             for f in SCREENSHOT_DIR.glob("*.png"):
                 try:

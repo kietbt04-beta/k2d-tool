@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import config, tiktok_api
+from .camoufox_browser import CAMOUFOX
 from .db import DB
 from .gpm_client import GPMClient, GPMError
 from .local_browser import BROWSER_DIR, LOCAL
@@ -53,9 +54,10 @@ def precheck_video(path: str) -> str:
     if not ffprobe:
         return ""
     try:
+        cf = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if os.name == "nt" else 0
         out = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
                               "stream=width,height:format=duration", "-of", "json", str(p)],
-                             capture_output=True, timeout=30)
+                             capture_output=True, timeout=30, creationflags=cf)
         info = json.loads(out.stdout or b"{}")
         stream = (info.get("streams") or [None])[0]
         if not stream:
@@ -125,6 +127,7 @@ class Runner:
         self.acc_stops.clear()
         self._task_extra = dict(extra or {})
         self._current_task = task
+        self._batch_total = max(1, len(account_ids))
         self._upload_ok = 0
         self._upload_fail = 0
         q: queue.Queue[int] = queue.Queue()
@@ -159,6 +162,10 @@ class Runner:
             "trash_scan": self._do_trash_scan,
             "trash_restore": self._do_trash_restore,
             "trash_purge": self._do_trash_purge,
+            "bulk_edit_profile": self._do_bulk_edit_profile,
+            "bulk_account_privacy": self._do_bulk_account_privacy,
+            "bulk_video_privacy": self._do_bulk_video_privacy,
+            "sync_cookie_from_browser": self._do_sync_cookie_from_browser,
         }
         fn = handlers[task]
         self.threads = [threading.Thread(target=self._loop, args=(q, fn, s, task), daemon=True) for _ in range(n)]
@@ -190,6 +197,10 @@ class Runner:
             "full": f"✅ Đã quét xong Chỉ số kênh ({n} tài khoản)",
             "check": f"✅ Đã check Login ({n} tài khoản)",
             "auto_login": f"✅ Hoàn tất Đăng nhập tự động ({n} tài khoản)",
+            "bulk_edit_profile": f"✅ Hoàn tất Đổi thông tin hồ sơ ({n} tài khoản)",
+            "bulk_account_privacy": f"✅ Hoàn tất Đổi chế độ Riêng tư tài khoản ({n} tài khoản)",
+            "bulk_video_privacy": f"✅ Hoàn tất Đổi Quyền riêng tư video hàng loạt ({n} tài khoản)",
+            "sync_cookie_from_browser": f"✅ Hoàn tất Lấy Cookie từ Trình duyệt ({n} tài khoản)",
             "upload": f"✅ Hoàn tất Upload (Thành công: {self._upload_ok} · Thất bại: {self._upload_fail})",
         }
         self.log(labels.get(task, f"✔ Hoàn tất tác vụ '{task}' ({n} tài khoản)"))
@@ -233,13 +244,18 @@ class Runner:
                 if wait_sec > 0:
                     self.stop_event.wait(wait_sec)
 
-    def _window(self, slot: int, s: dict | None = None) -> tuple[str, str]:
-        cols = 4
-        w, h = 480, 760
+    def _window(self, slot: int, s: dict | None = None, total: int = 0) -> tuple[str, str]:
         cfg = s if s is not None else config.load()
-        if cfg.get("hidden_upload"):
-            return f"{-3000 - slot * 50},0", f"{w},{h}"
-        return f"{(slot % cols) * w},{(slot // cols) * 80}", f"{w},{h}"
+        if cfg.get("hidden_upload") and getattr(self, "_current_task", "") != "open":
+            return f"{-3000 - slot * 50},0", "480,760"
+        from . import winembed
+        n = max(1, int(total or getattr(self, "_batch_total", 1)))
+        cols = int(cfg.get("browser_grid_cols") or 0)
+        win_w = int(cfg.get("browser_win_w") or 0)
+        win_h = int(cfg.get("browser_win_h") or 0)
+        slots = winembed.compute_grid_slots(n, cols=cols, win_w=win_w, win_h=win_h)
+        x, y, w, h = slots[slot % len(slots)]
+        return f"{x},{y}", f"{w},{h}"
 
     def set_live(self, acc_id: int, **kw) -> None:
         with self._stats_lock:
@@ -249,15 +265,48 @@ class Runner:
         with self._stats_lock:
             return {k: dict(v) for k, v in self.live.items()}
 
-    def _start_profile(self, acc, s: dict, slot: int):
+    def _start_profile(self, acc, s: dict, slot: int, start_url: str = "", manual: bool = False):
         if slot > 0:
             time.sleep(min(0.9, slot * 0.15))  # giãn nhẹ tránh đụng cổng CDP khi mở nhiều profile cùng lúc
-        pos, size = self._window(slot, s)
+        running_local = sum(1 for pid_k in list(LOCAL.procs) if LOCAL.is_running(pid_k))
+        batch_n = max(getattr(self, "_batch_total", 1), running_local + (0 if LOCAL.is_running(str(acc["profile_id"] or "")) else 1))
+        pos, size = self._window(slot, s, total=batch_n)
         pid_str = str(acc["profile_id"] or "")
-        if pid_str.startswith("local-"):
-            self.log(f"[{acc['profile_name']}] Mở Chromium cục bộ...")
-            px = acc["proxy"] if "://" in (acc["proxy"] or "") else (f"{acc['ptype']}://{acc['proxy']}" if acc["proxy"] else "")
-            res = LOCAL.start(acc["profile_id"], px, pos, size)
+        mode = (s.get("browser_mode") or "camoufox").lower()
+
+        if mode == "camoufox":
+            px_lbl = "Proxy" if acc["proxy"] else "IP máy / VPN"
+            self.log(f"[{acc['profile_name']}] 🦊 Mở Camoufox (Firefox C++ Anti-Detect · {px_lbl})...")
+            res = CAMOUFOX.prepare(
+                pid_str,
+                proxy=acc["proxy"] or "",
+                ptype=acc["ptype"] or "http",
+                geoip=bool(s.get("camoufox_geoip", True)),
+                humanize=bool(s.get("camoufox_humanize", True)),
+                window_size=size,
+                headless=bool(s.get("hidden_upload", False)),
+            )
+            self.set_live(acc["id"], name=acc["profile_name"], username=acc["username"], pid=res.pid,
+                          hwnd=res.hwnd, status="Đã mở (Camoufox)", video="")
+            return CAMOUFOX, res
+
+        use_builtin = (
+            mode == "builtin"
+            or pid_str.startswith("local-")
+            or (acc["browser_type"] or "").lower() == "local"
+        )
+        if use_builtin:
+            self.log(f"[{acc['profile_name']}] 🌐 Mở K2D Chrome (Tích hợp)...")
+            scale = float(s.get("window_scale") or 1.0)
+            res = LOCAL.start(
+                pid_str,
+                proxy=acc["proxy"] or "",
+                window_pos=pos,
+                window_size=size,
+                ptype=acc["ptype"] or "http",
+                start_url=start_url,
+                scale=scale,
+            )
             self.set_live(acc["id"], name=acc["profile_name"], username=acc["username"], pid=res.pid,
                           hwnd=res.hwnd, status="Đã mở", video="")
             return LOCAL, res
@@ -273,10 +322,122 @@ class Runner:
         if acc["cookie"]:
             ses.import_cookies(acc["cookie"])
 
+    def _save_synced_cookie(self, acc, ck: str) -> None:
+        name = acc["profile_name"] or acc["profile_id"]
+        if not ck:
+            return
+        fields: dict = {"cookie": ck}
+        tmp_acc = dict(acc)
+        tmp_acc["cookie"] = ck
+        chk = tiktok_api.api_check_login(tmp_acc)
+        if chk and chk.get("logged"):
+            fields["logged"] = "Yes"
+            fields["status"] = "Sẵn sàng"
+            if chk.get("username"):
+                fields["username"] = chk["username"]
+            if chk.get("country"):
+                fields["country"] = chk["country"]
+            self.log(f"[{name}] 🍪 Đã đồng bộ Cookie thành công -> Logged: Yes"
+                     f"{(' @' + chk['username']) if chk.get('username') else ''}")
+        else:
+            fields["logged"] = "No"
+            fields["status"] = "Chưa login"
+            self.log(f"[{name}] 🍪 Đã lưu Cookie nhưng chưa phát hiện phiên đăng nhập TikTok (Logged: No)")
+        self.db.update_account(acc["id"], **fields)
+        self.on_change()
+
     # ------------------------------------------------------------ basic tasks
     def _do_open(self, acc, s: dict, slot: int) -> None:
-        self._start_profile(acc, s, slot)
+        mode = (s.get("browser_mode") or "camoufox").lower()
+        if mode == "camoufox":
+            px_lbl = "Proxy" if acc["proxy"] else "IP máy / VPN"
+            self.log(f"[{acc['profile_name']}] 🦊 Mở Camoufox (Firefox C++ · {px_lbl}) để đăng nhập/nuôi kênh...")
+            CAMOUFOX.open_manual(
+                str(acc["profile_id"]),
+                proxy=acc["proxy"] or "",
+                ptype=acc["ptype"] or "http",
+                cookie=acc["cookie"] or "",
+                geoip=bool(s.get("camoufox_geoip", True)),
+                humanize=bool(s.get("camoufox_humanize", True)),
+                on_cookie_sync=lambda ck, a=acc: self._save_synced_cookie(a, ck),
+                on_close=lambda a_id=acc["id"]: (
+                    self.db.update_account(a_id, status="Sẵn sàng"),
+                    self.on_change(),
+                ),
+                log=self.log,
+            )
+            self.db.update_account(acc["id"], status="Đang mở (Camoufox)")
+            self.log(f"[{acc['profile_name']}] 💡 Đăng nhập TikTok xong cứ đóng cửa sổ (hoặc chuột phải '🍪 Lấy Cookie') — tool sẽ tự lưu Cookie!")
+            return
+
+        url = "https://www.tiktok.com/" if acc["cookie"] else "https://www.tiktok.com/login"
+        pid_str = str(acc["profile_id"] or "")
+        is_local = (
+            mode == "builtin"
+            or pid_str.startswith("local-")
+            or (acc["browser_type"] or "").lower() == "local"
+        )
+        # Kiểm tra profile Chrome đã có file Cookies lưu phiên thật trên ổ đĩa chưa:
+        # nếu ĐÃ CÓ thì mở thẳng Chrome thuần (KHÔNG gắn Playwright/CDP, không can thiệp JS)
+        from .local_browser import safe_profile_dir
+        udir = safe_profile_dir(pid_str)
+        has_saved_cookies = (
+            (udir / "Default" / "Network" / "Cookies").exists()
+            or (udir / "Default" / "Cookies").exists()
+        )
+        need_seed_cookie = is_local and bool(acc["cookie"]) and not has_saved_cookies
+        cli, res = self._start_profile(
+            acc, s, slot, start_url="about:blank" if need_seed_cookie else url, manual=True
+        )
+        if cli is LOCAL and need_seed_cookie:
+            try:
+                with TikTokSession(res.cdp_url, self.log, reuse_page=True) as ses:
+                    self._apply_cookie(ses, acc)
+                    ses.page.goto("https://www.tiktok.com/", wait_until="domcontentloaded", timeout=30000)
+            except Exception:
+                pass
         self.db.update_account(acc["id"], status="Đang mở")
+        if cli is LOCAL:
+            LOCAL.arrange_windows(
+                cols=int(s.get("browser_grid_cols") or 0),
+                win_w=int(s.get("browser_win_w") or 0),
+                win_h=int(s.get("browser_win_h") or 0),
+            )
+            self.log(f"[{acc['profile_name']}] 💡 Đăng nhập TikTok xong hãy chuột phải -> '🍪 Lấy Cookie từ Trình duyệt' để lưu cookie quét nhanh!")
+
+    def _do_sync_cookie_from_browser(self, acc, s: dict, slot: int) -> None:
+        """Lấy Cookie đăng nhập mới nhất từ Camoufox / K2D Chrome đang mở (hoặc mở tạm) và lưu vào DB."""
+        name = acc["profile_name"] or acc["profile_id"]
+        pid_str = str(acc["profile_id"] or "")
+
+        # 1. Nếu Camoufox đang mở thủ công -> hút thẳng Cookie trên thread Camoufox (0 mở cửa sổ mới)
+        if CAMOUFOX.is_running(pid_str):
+            ck = CAMOUFOX.grab_cookies_now(pid_str)
+            if not ck:
+                self.log(f"[{name}] ⚠ Chưa thấy Cookie TikTok nào trong Camoufox (hãy đăng nhập TikTok trước).")
+                return
+            self._save_synced_cookie(acc, ck)
+            return
+
+        # 2. Nếu K2D Chrome đang mở sẵn hoặc cần mở tạm để đọc cookie
+        already_open = LOCAL.is_running(pid_str)
+        cdp = LOCAL.get_cdp(pid_str)
+        cli = LOCAL
+        opened_here = False
+        if not cdp:
+            cli, res = self._start_profile(acc, s, slot)
+            cdp = res.cdp_url
+            opened_here = True
+        try:
+            with TikTokSession(cdp, self.log, reuse_page=True) as ses:
+                ck = ses.export_cookies()
+            if not ck:
+                self.log(f"[{name}] ⚠ Chưa thấy Cookie TikTok nào trong trình duyệt (hãy đăng nhập TikTok trước).")
+                return
+            self._save_synced_cookie(acc, ck)
+        finally:
+            if opened_here and not already_open and s["close_profile_after"]:
+                cli.stop(acc["profile_id"])
 
     def _do_check(self, acc, s: dict, slot: int) -> None:
         """3. Quét tình trạng Logged — 100% thuần HTTP Request (không mở trình duyệt)."""
@@ -295,6 +456,10 @@ class Runner:
             fields["username"] = api_res["username"]
         if api_res.get("country"):
             fields["country"] = api_res["country"]
+        if api_res.get("avatar_url"):
+            avt_p = tiktok_api.download_channel_avatar(dict(acc), api_res["avatar_url"], username=api_res.get("username") or acc["username"])
+            if avt_p:
+                fields["avt_path"] = avt_p
         self.db.update_account(acc["id"], **fields)
         self.log(f"[{acc['profile_name']}] [HTTP] 🔍 Login: {'Yes' if ok else 'No'} ({st_txt})"
                  f"{(' @' + api_res['username']) if api_res.get('username') else ''}")
@@ -404,6 +569,8 @@ class Runner:
             upd["username"] = res["username"]
         if res.get("country"):
             upd["country"] = res["country"]
+        if res.get("avt_path"):
+            upd["avt_path"] = res["avt_path"]
         if "followers" in res:
             upd["followers"] = res["followers"]
             upd["likes"] = res["likes"]
@@ -697,6 +864,7 @@ class Runner:
                         mode=s["upload_mode"],
                         privacy=v["privacy"] or "public",
                         cover=v["cover"] or "",
+                        music_query=acc["music_query"] or "",
                     )
                     self.db.set_video(v["id"], "running")
                     self.video_states[v["id"]] = "Đang chạy"
@@ -768,6 +936,71 @@ class Runner:
             ok, err = send_telegram(s["telegram_token"], s["telegram_chat_id"], text)
             if not ok:
                 self.log(f"Telegram lỗi: {err}")
+
+    # ------------------------------------------------- Bulk Edit Profile / Privacy
+    def _do_bulk_edit_profile(self, acc, s: dict, slot: int) -> None:
+        name = acc["profile_name"] or acc["profile_id"]
+        extra = self._task_extra or {}
+        per_map = extra.get("per_account") or {}
+        cfg_a = per_map.get(acc["id"]) or {}
+        nick = cfg_a.get("nickname", extra.get("nickname", ""))
+        bio = cfg_a.get("bio", extra.get("bio", ""))
+        avt = cfg_a.get("avatar", extra.get("avatar", ""))
+
+        self.db.update_account(acc["id"], status="Đang sửa hồ sơ...")
+        self.on_change()
+        cli, res = self._start_profile(acc, s, slot)
+        try:
+            with TikTokSession(res.cdp_url, self.log) as ses:
+                self._apply_cookie(ses, acc)
+                ok, msg = tiktok_api.bulk_edit_profile(ses, dict(acc), nick, bio, avt, self.log)
+            self.db.update_account(acc["id"], status=msg if ok else f"Lỗi: {msg[:55]}")
+            self.log(f"[{name}] {'✅' if ok else '✗'} {msg}")
+        finally:
+            if s["close_profile_after"]:
+                cli.stop(acc["profile_id"])
+
+    def _do_bulk_account_privacy(self, acc, s: dict, slot: int) -> None:
+        name = acc["profile_name"] or acc["profile_id"]
+        private = bool((self._task_extra or {}).get("private", True))
+        self.db.update_account(acc["id"], status="Đang đổi Privacy...")
+        self.on_change()
+        cli, res = self._start_profile(acc, s, slot)
+        try:
+            with TikTokSession(res.cdp_url, self.log) as ses:
+                self._apply_cookie(ses, acc)
+                ok, msg = tiktok_api.set_account_privacy(ses, private=private, log=self.log)
+            fields = {"status": msg if ok else f"Lỗi: {msg[:55]}"}
+            if ok:
+                fields["privacy"] = "PRIVATE" if private else "PUBLIC"
+            self.db.update_account(acc["id"], **fields)
+            self.log(f"[{name}] {'✅' if ok else '✗'} {msg}")
+        finally:
+            if s["close_profile_after"]:
+                cli.stop(acc["profile_id"])
+
+    def _do_bulk_video_privacy(self, acc, s: dict, slot: int) -> None:
+        name = acc["profile_name"] or acc["profile_id"]
+        extra = self._task_extra or {}
+        target_priv = extra.get("target_privacy", "private")
+        max_views = extra.get("max_views")
+        only_flagged = bool(extra.get("only_flagged", False))
+        self.db.update_account(acc["id"], status="Đổi Privacy Video...")
+        self.on_change()
+        cli, res = self._start_profile(acc, s, slot)
+        try:
+            with TikTokSession(res.cdp_url, self.log) as ses:
+                self._apply_cookie(ses, acc)
+                done, total = tiktok_api.bulk_update_videos_privacy(
+                    ses, dict(acc), target_privacy=target_priv,
+                    max_views=max_views, only_flagged=only_flagged,
+                    stop=self.stop_event, log=self.log,
+                )
+            self.db.update_account(acc["id"], status=f"Đổi {done}/{total} video")
+            self.log(f"[{name}] ✅ Đã đổi quyền riêng tư {done}/{total} video -> {target_priv}")
+        finally:
+            if s["close_profile_after"]:
+                cli.stop(acc["profile_id"])
 
 
 def sync_profiles(db: DB) -> int:

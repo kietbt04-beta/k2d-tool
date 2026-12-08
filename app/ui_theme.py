@@ -1,4 +1,4 @@
-"""Bảng màu & widget K2D TOOL v2.0 — Obsidian Midnight + Coral-Violet + Electric Aqua."""
+"""Bảng màu & widget K2D TOOL v2.0 — 100% chuẩn bảng màu SSMATool (Nền trắng, ô bảng #eeeeee, chọn dòng xanh lá #86c88a)."""
 from __future__ import annotations
 
 import tkinter as tk
@@ -7,68 +7,104 @@ from tkinter import ttk
 VERSION = "2.0.0"
 APP_TITLE = "K2D TOOL — Quản lý & Auto Reup TikTok"
 
-# Obsidian Midnight surfaces
-BG = "#0c0d14"           # Nền chính sâu mượt
-SIDEBAR = "#08090f"      # Thanh điều hướng bên trái
-PANEL = "#131522"        # Thẻ / bảng nâng cao
-CARD = "#181b2c"         # Card nổi bật / header
-INPUT = "#0f111c"        # Ô nhập liệu
-BORDER = "#272c47"       # Viền mảnh tinh tế
-BORDER_HI = "#3b426b"    # Viền hover / nhấn
+# SSMATool Exact Pixel-Sampled Light Surfaces
+BG = "#fbfbfb"           # Nền cửa sổ & thanh công cụ trắng sáng (#fdfdfd/#fbfbfb)
+SIDEBAR = "#ffffff"      # Thanh menu trên & thanh trạng thái trắng tinh
+PANEL = "#eeeeee"        # Nền các ô bảng dữ liệu xám sáng đồng nhất (#eeeeee như SSMATool)
+CARD = "#ffffff"         # Tiêu đề bảng / thẻ hộp thoại trắng tinh
+INPUT = "#ffffff"        # Ô nhập liệu trắng sạch
+BORDER = "#d4d7dc"       # Đường kẻ ô & viền mảnh sắc nét
+BORDER_HI = "#86c88a"    # Viền hover xanh lá SSMATool
+SELECT_BG = "#86c88a"    # Màu nền xanh lá đặc trưng khi chọn dòng Profile / Video
 
 # Text
-FG = "#f1f5f9"           # Trắng ngà sắc nét
-MUTED = "#8b95b2"        # Xám xanh dịu mắt
+FG = "#1a1a1a"           # Chữ đen sắc nét đồng nhất trên toàn bộ các ô
+MUTED = "#59636e"        # Chữ phụ xám trung tính
 
-# Signature Accents (Coral Rose + Electric Violet + Electric Aqua + Emerald)
-CORAL = "#ff2e63"        # Điểm nhấn chính (Coral-Rose)
-VIOLET = "#8b5cf6"       # Điểm nhấn phụ (Electric Violet)
-GREEN = "#10b981"        # Emerald thành công / đang chạy
-CYAN = "#00e5ff"         # Electric Aqua nổi bật
-BLUE = "#38bdf8"         # Sky Blue hành động phụ
-RED = "#f43f5e"          # Rose Crimson cảnh báo / dừng
-PURPLE = "#a855f7"       # Tím lên lịch / tiện ích
-YELLOW = "#f59e0b"       # Amber vàng ấm
-ORANGE = "#fb923c"       # Cam nhấn mạnh
+# Semantic Accents (SSMATool Palette)
+CORAL = "#2e9e5b"        # Xanh lá chủ đạo SSMATool
+VIOLET = "#4fa5b6"       # Xanh ngọc Teal (như nút Chọn tất cả trong SSMATool)
+GREEN = "#16a34a"        # Xanh lá đậm (Yes / Live / Thành công)
+CYAN = "#0284c7"         # Xanh dương đậm
+BLUE = "#36a5ff"         # Xanh dương thẻ Uploading (như Màn hình theo dõi SSMATool)
+RED = "#dc2626"          # Đỏ cảnh báo / dừng
+PURPLE = "#7c3aed"       # Tím phụ
+YELLOW = "#f68e09"       # Cam vàng nút Gửi / Hành động nổi bật
+ORANGE = "#ea580c"       # Cam đậm
 
 FONT = ("Segoe UI", 9)
 FONT_B = ("Segoe UI", 9, "bold")
 FONT_S = ("Segoe UI", 8)
-FONT_TITLE = ("Segoe UI", 12, "bold")
+FONT_TITLE = ("Segoe UI", 11, "bold")
 STATUS_COLORS = {
-    "done": "#10b981",
-    "failed": "#f43f5e",
-    "blocked": "#f59e0b",
-    "running": "#00e5ff",
-    "pending": "#a78bfa",
+    "done": "#15803d",
+    "failed": "#dc2626",
+    "blocked": "#b45309",
+    "running": "#0284c7",
+    "pending": "#1a1a1a",
 }
 
 
+class BoxButton(tk.Frame):
+    """Nút bấm có viền khung ô vuông 1px sắc nét trên Windows (giống QPushButton trong SSMATool)."""
+
+    def __init__(self, parent, text, cmd, color=CYAN, filled=False, **kw):
+        normal_bg = color if filled else "#ffffff"
+        normal_fg = "#ffffff" if filled else FG
+        normal_bd = color if filled else "#c4cbd4"
+        hover_bg = _lerp_color(color, "#000000", 0.12) if filled else "#eef8f0"
+        hover_fg = "#ffffff" if filled else "#111111"
+        hover_bd = color if filled else "#2e9e5b"
+
+        super().__init__(parent, bg=normal_bd, padx=1, pady=1, bd=0, highlightthickness=0)
+        self._normal_bg, self._normal_fg, self._normal_bd = normal_bg, normal_fg, normal_bd
+        self._hover_bg, self._hover_fg, self._hover_bd = hover_bg, hover_fg, hover_bd
+
+        self._btn = tk.Button(
+            self, text=text, command=cmd, font=kw.pop("font", FONT), cursor="hand2",
+            relief="flat", bd=0, highlightthickness=0,
+            bg=normal_bg, fg=normal_fg,
+            activebackground="#d4edda" if not filled else hover_bg,
+            activeforeground=hover_fg,
+            padx=kw.pop("padx", 9), pady=kw.pop("pady", 3), **kw,
+        )
+        self._btn.pack(fill="both", expand=True)
+
+        self._btn.bind("<Enter>", self._on_enter)
+        self._btn.bind("<Leave>", self._on_leave)
+
+    def _on_enter(self, _e=None):
+        if str(self._btn.cget("state")) != "disabled":
+            super().configure(bg=self._hover_bd)
+            self._btn.configure(bg=self._hover_bg, fg=self._hover_fg)
+
+    def _on_leave(self, _e=None):
+        if str(self._btn.cget("state")) != "disabled":
+            super().configure(bg=self._normal_bd)
+            self._btn.configure(bg=self._normal_bg, fg=self._normal_fg)
+
+    def config(self, **kw):
+        return self.configure(**kw)
+
+    def configure(self, **kw):
+        if "bg" in kw:
+            self._normal_bg = kw["bg"]
+        if "fg" in kw:
+            self._normal_fg = kw["fg"]
+        if "border" in kw:
+            bd = kw.pop("border")
+            self._normal_bd = bd
+            super().configure(bg=bd)
+        if kw:
+            self._btn.configure(**kw)
+
+    def cget(self, key):
+        return self._btn.cget(key)
+
+
 def nbtn(parent, text, cmd, color=CYAN, filled=False, **kw):
-    """Nút phẳng hiện đại kiểu pill-outline hoặc filled tối giản."""
-    fg_filled = "#ffffff" if color in (CORAL, VIOLET, RED, PURPLE, BLUE) else "#061510"
-    hover_bg = color if not filled else _lerp_color(color, "#ffffff", 0.14)
-    normal_bg = color if filled else CARD
-    normal_fg = fg_filled if filled else color
-    b = tk.Button(
-        parent, text=text, command=cmd, font=kw.pop("font", FONT_B), cursor="hand2", relief="flat", bd=0,
-        bg=normal_bg, fg=normal_fg,
-        activebackground=color, activeforeground="#ffffff" if color != CYAN else "#061018",
-        highlightthickness=1, highlightbackground=color, highlightcolor=color,
-        padx=kw.pop("padx", 11), pady=kw.pop("pady", 4), **kw,
-    )
-
-    def _enter(_e):
-        if str(b.cget("state")) != "disabled":
-            b.config(bg=hover_bg, fg="#ffffff" if (not filled and color in (CORAL, VIOLET, RED, PURPLE)) else ("#061018" if not filled else fg_filled))
-
-    def _leave(_e):
-        if str(b.cget("state")) != "disabled":
-            b.config(bg=normal_bg, fg=normal_fg)
-
-    b.bind("<Enter>", _enter)
-    b.bind("<Leave>", _leave)
-    return b
+    """Nút khung ô vuông 1px chuẩn SSMATool (nền trắng viền xám #c4cbd4, hover viền xanh lá #2e9e5b)."""
+    return BoxButton(parent, text, cmd, color=color, filled=filled, **kw)
 
 
 def _hex_to_rgb(h: str) -> tuple[int, int, int]:
@@ -83,10 +119,10 @@ def _lerp_color(c1: str, c2: str, t: float) -> str:
 
 
 class GradientButton(tk.Canvas):
-    """Nút gradient Coral Rose -> Electric Violet đặc trưng K2D TOOL."""
+    """Nút hành động chính bo góc mềm chuẩn SSMATool (xanh lá #2e9e5b)."""
 
-    def __init__(self, parent, text: str, cmd, c1: str = "#ff2e63", c2: str = "#7c3aed",
-                 fg: str = "#ffffff", width: int = 148, height: int = 30, font=FONT_B, **kw):
+    def __init__(self, parent, text: str, cmd, c1: str = "#2e9e5b", c2: str = "#25894d",
+                 fg: str = "#ffffff", width: int = 140, height: int = 27, font=FONT_B, **kw):
         super().__init__(parent, width=width, height=height, bg=parent.cget("bg"),
                          highlightthickness=0, bd=0, cursor="hand2", **kw)
         self._text = text
@@ -123,22 +159,26 @@ class GradientButton(tk.Canvas):
         self.config(cursor="hand2" if enabled else "arrow")
         self._draw()
 
+    def _round_rect(self, x1: int, y1: int, x2: int, y2: int, r: int, **kw):
+        pts = [
+            x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+            x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+            x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+        ]
+        return self.create_polygon(pts, smooth=True, **kw)
+
     def _draw(self):
         self.delete("all")
         w = max(self.winfo_width(), int(self["width"]))
         h = max(self.winfo_height(), int(self["height"]))
-        c1 = "#1e2136" if not self._enabled else (_lerp_color(self._c1, "#ffffff", 0.12) if self._hover else self._c1)
-        c2 = "#272b45" if not self._enabled else (_lerp_color(self._c2, "#ffffff", 0.12) if self._hover else self._c2)
-        steps = max(1, min(w, 84))
-        dx = w / steps
-        for i in range(steps):
-            col = _lerp_color(c1, c2, i / max(1, steps - 1))
-            self.create_rectangle(int(i * dx), 1, int((i + 1) * dx) + 1, h - 1, fill=col, outline="")
-        self.create_rectangle(0, 0, w - 1, h - 1, outline=_lerp_color(c1, c2, 0.5) if self._enabled else BORDER, width=1)
+        base = _lerp_color(self._c1, self._c2, 0.4)
+        fill_col = "#d8dee4" if not self._enabled else (_lerp_color(base, "#000000", 0.12) if self._hover else base)
+        outline_col = "#c5cdd8" if not self._enabled else _lerp_color(base, "#000000", 0.18)
+        self._round_rect(1, 1, w - 1, h - 1, r=4, fill=fill_col, outline=outline_col, width=1)
         self.create_text(w // 2, h // 2, text=self._text, fill=self._fg if self._enabled else MUTED, font=self._font)
 
 
-def gbtn(parent, text, cmd, c1="#ff2e63", c2="#7c3aed", width=148, height=30, fg="#ffffff", **kw):
+def gbtn(parent, text, cmd, c1="#2e9e5b", c2="#25894d", width=140, height=27, fg="#ffffff", **kw):
     return GradientButton(parent, text, cmd, c1=c1, c2=c2, fg=fg, width=width, height=height, **kw)
 
 
@@ -258,9 +298,9 @@ def enable_drag_select(tree: ttk.Treeview) -> None:
         if not row:
             # Tự cuộn lên/xuống khi kéo chuột ra mép trên/dưới bảng
             h = tree.winfo_height()
-            if event.y < 24:
+            if event.y < 28:
                 tree.yview_scroll(-1, "units")
-                row = tree.identify_row(26)
+                row = tree.identify_row(34)
             elif event.y > h - 10:
                 tree.yview_scroll(1, "units")
                 row = tree.identify_row(h - 14)
@@ -276,6 +316,7 @@ def enable_drag_select(tree: ttk.Treeview) -> None:
         new_sel = items[lo:hi + 1]
         if new_sel != list(tree.selection()):
             tree.selection_set(new_sel)
+            tree.focus(row)
         tree.see(row)
 
     def _on_release(_event):
@@ -295,12 +336,14 @@ def enable_drag_select(tree: ttk.Treeview) -> None:
     tree.bind("<Control-A>", _select_all, add="+")
 
 
-def make_tree(parent, cols, height=8, drag_select=True):
+def make_tree(parent, cols, height=8, drag_select=True, show="headings", style="Treeview"):
     frame = tk.Frame(parent, bg=PANEL, highlightthickness=1, highlightbackground=BORDER)
-    tree = ttk.Treeview(frame, columns=[c[0] for c in cols], show="headings", selectmode="extended", height=height)
+    tree = ttk.Treeview(
+        frame, columns=[c[0] for c in cols], show=show, selectmode="extended", height=height, style=style
+    )
     for key, title, w in cols:
         tree.heading(key, text=title)
-        tree.column(key, width=w, minwidth=28, anchor="center" if w < 90 else "w", stretch=False)
+        tree.column(key, width=w, minwidth=28, anchor="center" if w < 105 else "w", stretch=False)
     ys = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
     xs = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
     tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)

@@ -15,10 +15,12 @@ import random
 import re
 import string
 import time
+from pathlib import Path
 from typing import Callable
 
 import requests
 
+from . import config
 from .auth_mail import extract_country_from_cookie, fetch_mailbox, format_cookies_header, generate_totp, parse_cookies
 from .tiktok_uploader import NotLoggedIn, TikTokSession
 
@@ -111,6 +113,7 @@ def api_check_login(acc: dict, session: requests.Session | None = None) -> dict 
                     "username": uname,
                     "country": qg,
                     "sec_uid": str(d.get("sec_user_id") or d.get("sec_uid") or ""),
+                    "avatar_url": str(d.get("avatar_url") or ""),
                 }
             err_code = d.get("error_code")
             err_txt = f"{d.get('name', '')} {d.get('description', '')}".lower()
@@ -189,11 +192,18 @@ def _fetch_profile_info(acc: dict, username: str, session: requests.Session | No
                     stats = uinfo.get("stats") or {}
                     user_obj = uinfo.get("user") or {}
                     if stats:
+                        avt = str(
+                            user_obj.get("avatarThumb")
+                            or user_obj.get("avatarMedium")
+                            or user_obj.get("avatarLarger")
+                            or ""
+                        )
                         return {
                             "followers": int(stats.get("followerCount") or 0),
                             "likes": int(stats.get("heartCount") or stats.get("heart") or 0),
                             "posts": int(stats.get("videoCount") or 0),
                             "sec_uid": str(user_obj.get("secUid") or ""),
+                            "avatar_url": avt,
                         }
         except Exception:
             pass
@@ -238,23 +248,79 @@ def _fetch_profile_info(acc: dict, username: str, session: requests.Session | No
                         except Exception:
                             pass
                 if ui:
+                    avt = str(
+                        ui.get("avatarThumbUrl")
+                        or ui.get("avatarThumb")
+                        or ui.get("avatarMedium")
+                        or ui.get("avatarLarger")
+                        or ui.get("avatarUri")
+                        or ""
+                    )
                     return {
                         "followers": int(ui.get("followerCount") or 0),
                         "likes": int(ui.get("heartCount") or 0),
                         "posts": len(vlist),
                         "sec_uid": sec_uid,
+                        "avatar_url": avt,
                     }
     except Exception:
         pass
     return None
 
 
+def download_channel_avatar(
+    acc: dict,
+    avatar_url: str,
+    username: str = "",
+    session: requests.Session | None = None,
+) -> str:
+    """Tải ảnh đại diện kênh TikTok, cắt tròn 28x28 sắc nét (PNG) và lưu vào data/avtCache/."""
+    url = (avatar_url or "").strip()
+    if not url or not url.startswith("http"):
+        return ""
+    try:
+        from io import BytesIO
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return ""
+    s = session or _plain_session(acc)
+    try:
+        r = s.get(url, timeout=(4, 8), headers={"Referer": "https://www.tiktok.com/"})
+        if not r.ok or len(r.content) < 200:
+            return ""
+        im = Image.open(BytesIO(r.content)).convert("RGBA")
+        w, h = im.size
+        side = min(w, h)
+        left, top = (w - side) // 2, (h - side) // 2
+        im = im.crop((left, top, left + side, top + side))
+        hi = 112
+        im = im.resize((hi, hi), Image.Resampling.LANCZOS)
+        mask = Image.new("L", (hi, hi), 0)
+        ImageDraw.Draw(mask).ellipse((2, 2, hi - 3, hi - 3), fill=255)
+        out_hi = Image.new("RGBA", (hi, hi), (0, 0, 0, 0))
+        out_hi.paste(im, (0, 0), mask)
+        ImageDraw.Draw(out_hi).ellipse((2, 2, hi - 3, hi - 3), outline=(200, 206, 214, 210), width=3)
+        avt_dir = config.DATA_DIR / "avtCache"
+        avt_dir.mkdir(parents=True, exist_ok=True)
+        key = re.sub(r"[^a-zA-Z0-9_.-]+", "_", (username or str(acc.get("id") or "acc")).lstrip("@"))
+        out_path = avt_dir / f"{key}.png"
+        out_hi.resize((28, 28), Image.Resampling.LANCZOS).save(out_path, "PNG", optimize=True)
+        return str(out_path)
+    except Exception:
+        return ""
+
+
 def api_get_profile_stats(acc: dict, username: str, session: requests.Session | None = None) -> dict | None:
-    """Đọc followers, likes, posts nhanh từ TikTok bằng HTTP Request (~0.5–1.5s)."""
+    """Đọc followers, likes, posts & tải avatar nhanh từ TikTok bằng HTTP Request (~0.5–1.5s)."""
     info = _fetch_profile_info(acc, username, session=session)
     if not info:
         return None
-    return {"followers": info["followers"], "likes": info["likes"], "posts": info["posts"]}
+    out = {"followers": info["followers"], "likes": info["likes"], "posts": info["posts"]}
+    if info.get("avatar_url"):
+        avt_p = download_channel_avatar(acc, info["avatar_url"], username=username, session=session)
+        if avt_p:
+            out["avt_path"] = avt_p
+    return out
 
 
 def _parse_api_video_item(it: dict, username: str = "") -> dict | None:
@@ -540,6 +606,8 @@ def api_scan_channel_full(acc: dict, stop=None) -> dict:
                 out["username"] = login["username"]
             if login.get("country"):
                 out["country"] = login["country"]
+            if login.get("avatar_url"):
+                out["avatar_url"] = login["avatar_url"]
             sec_uid = login.get("sec_uid") or ""
     else:
         out["logged"] = False
@@ -547,15 +615,23 @@ def api_scan_channel_full(acc: dict, stop=None) -> dict:
     if stop and stop():
         return out
 
-    # 2. Lấy Followers / Likes / Posts / secUid (hoạt động cả khi cookie hết hạn hoặc không có cookie)
+    # 2. Lấy Followers / Likes / Posts / Avatar / secUid (hoạt động cả khi cookie hết hạn hoặc không có cookie)
     if out["username"]:
         info = _fetch_profile_info(acc, out["username"], session=s_ck if out["logged"] else None)
         if info:
             out["followers"] = info["followers"]
             out["likes"] = info["likes"]
             out["posts"] = info["posts"]
+            if info.get("avatar_url"):
+                out["avatar_url"] = info["avatar_url"]
             if not sec_uid:
                 sec_uid = info.get("sec_uid") or ""
+    if out.get("avatar_url"):
+        avt_p = download_channel_avatar(
+            acc, out["avatar_url"], username=out["username"], session=s_ck if out["logged"] else None
+        )
+        if avt_p:
+            out["avt_path"] = avt_p
 
     if stop and stop():
         return out
@@ -1623,3 +1699,222 @@ def trash_video_action(ses: TikTokSession, video_ids: list[str], action: str = "
         except Exception:
             pass
     return done
+
+
+# =====================================================================
+# 29. ĐỔI THÔNG TIN HỒ SƠ HÀNG LOẠT (TÊN HIỂN THỊ / BIO / AVATAR)
+# =====================================================================
+def bulk_edit_profile(
+    ses: TikTokSession,
+    acc: dict,
+    nickname: str = "",
+    bio: str = "",
+    avatar_path: str = "",
+    log: Callable[[str], None] = lambda _m: None,
+) -> tuple[bool, str]:
+    """Mở trang hồ sơ TikTok -> Sửa hồ sơ -> cập nhật Tên hiển thị, Bio và/hoặc Avatar."""
+    p = ses.page
+    uname = (acc.get("username") or "").lstrip("@").strip()
+    url = f"https://www.tiktok.com/@{uname}" if uname else "https://www.tiktok.com/profile"
+    p.goto(url, wait_until="domcontentloaded", timeout=45000)
+    p.wait_for_timeout(3500)
+    ses.dismiss_popups()
+
+    # Bấm nút Sửa hồ sơ / Edit profile
+    edit_btn = None
+    for pat in (r"Sửa hồ sơ|Edit profile",):
+        loc = p.locator("button, a, [role='button']").filter(has_text=re.compile(pat, re.I))
+        if loc.count():
+            edit_btn = loc.first
+            break
+    if edit_btn is None:
+        return False, "Không thấy nút 'Sửa hồ sơ' (có thể chưa đăng nhập đúng kênh)"
+    edit_btn.click()
+    p.wait_for_timeout(2000)
+
+    dlg = p.locator('[role="dialog"], .TUXModal, [class*="Modal"]').last
+    changed: list[str] = []
+
+    # 1. Avatar
+    if avatar_path and Path(avatar_path).is_file():
+        try:
+            inp = dlg.locator('input[type="file"][accept*="image"]')
+            if not inp.count():
+                inp = p.locator('input[type="file"][accept*="image"]')
+            if inp.count():
+                inp.first.set_input_files(str(Path(avatar_path).resolve()))
+                p.wait_for_timeout(2500)
+                for txt in ("Áp dụng", "Apply", "Xác nhận", "Confirm"):
+                    b = p.get_by_role("button", name=re.compile(f"^{txt}$", re.I))
+                    if b.count() and b.last.is_enabled():
+                        b.last.click()
+                        p.wait_for_timeout(1500)
+                        break
+                changed.append("Avatar")
+        except Exception as e:
+            log(f"  ⚠ Lỗi tải Avatar: {e}")
+
+    # 2. Tên hiển thị (Name / Nickname)
+    if nickname:
+        try:
+            name_inp = dlg.locator(
+                'input[placeholder*="Tên"], input[placeholder*="Name"], input[name*="name"]'
+            )
+            if not name_inp.count():
+                # Input text thứ 2 (thứ 1 thường là TikTok ID, thứ 2 là Tên)
+                all_inps = dlg.locator('input[type="text"], input:not([type])')
+                if all_inps.count() >= 2:
+                    name_inp = all_inps.nth(1)
+                elif all_inps.count() == 1:
+                    name_inp = all_inps.first
+            else:
+                name_inp = name_inp.first
+            if name_inp.count():
+                name_inp.click()
+                p.keyboard.press("Control+A")
+                p.keyboard.press("Backspace")
+                name_inp.fill(nickname[:30])
+                changed.append("Tên")
+        except Exception as e:
+            log(f"  ⚠ Lỗi đổi Tên: {e}")
+
+    # 3. Tiểu sử (Bio)
+    if bio:
+        try:
+            bio_ta = dlg.locator("textarea").first
+            if bio_ta.count():
+                bio_ta.click()
+                p.keyboard.press("Control+A")
+                p.keyboard.press("Backspace")
+                bio_ta.fill(bio[:80])
+                changed.append("Bio")
+        except Exception as e:
+            log(f"  ⚠ Lỗi đổi Bio: {e}")
+
+    if not changed:
+        return False, "Không có trường nào được cập nhật"
+
+    p.wait_for_timeout(800)
+    # Bấm nút Lưu / Save
+    saved = False
+    for txt in ("Lưu", "Save"):
+        b = dlg.get_by_role("button", name=re.compile(f"^{txt}$", re.I))
+        if b.count() and b.last.is_enabled():
+            b.last.click()
+            saved = True
+            break
+    if not saved:
+        b = dlg.locator("button").filter(has_text=re.compile(r"^(Lưu|Save)$", re.I))
+        if b.count():
+            b.last.click()
+            saved = True
+    if not saved:
+        return False, "Nút Lưu bị vô hiệu hóa hoặc không tìm thấy"
+
+    p.wait_for_timeout(3000)
+    return True, f"Đã cập nhật {', '.join(changed)}"
+
+
+# =====================================================================
+# 30. ĐỔI CHẾ ĐỘ TÀI KHOẢN RIÊNG TƯ / CÔNG KHAI HÀNG LOẠT
+# =====================================================================
+def set_account_privacy(
+    ses: TikTokSession,
+    private: bool = True,
+    log: Callable[[str], None] = lambda _m: None,
+) -> tuple[bool, str]:
+    """Bật/tắt chế độ Tài khoản Riêng tư (Private account) tại tiktok.com/setting."""
+    p = ses.page
+    p.goto("https://www.tiktok.com/setting", wait_until="domcontentloaded", timeout=45000)
+    p.wait_for_timeout(3500)
+    ses.dismiss_popups()
+
+    # Tìm nút switch cạnh mục "Tài khoản riêng tư" / "Private account"
+    row = p.locator("div, section").filter(
+        has_text=re.compile(r"Tài khoản riêng tư|Private account", re.I)
+    )
+    sw = None
+    for idx in range(min(row.count(), 12)):
+        cand = row.nth(idx).locator('[role="switch"], input[type="checkbox"], button[aria-checked]')
+        if cand.count() == 1:
+            sw = cand.first
+            break
+    if sw is None:
+        all_sw = p.locator('[role="switch"], button[aria-checked]')
+        if all_sw.count():
+            sw = all_sw.first
+    if sw is None:
+        return False, "Không tìm thấy công tắc Tài khoản riêng tư"
+
+    # Kiểm tra trạng thái hiện tại
+    cur_checked = (
+        sw.get_attribute("aria-checked") == "true"
+        or (sw.evaluate("e => Boolean(e.checked)") if sw.evaluate("e => e.tagName === 'INPUT'") else False)
+    )
+    if cur_checked == private:
+        st = "PRIVATE" if private else "PUBLIC"
+        return True, f"Tài khoản đã ở chế độ {st}"
+
+    sw.click()
+    p.wait_for_timeout(1500)
+    # Nếu có popup xác nhận chuyển sang tài khoản công khai/riêng tư
+    for txt in ("Xác nhận", "Confirm", "Chuyển đổi", "Switch", "OK"):
+        b = p.get_by_role("button", name=re.compile(f"^{txt}$", re.I))
+        if b.count() and b.last.is_visible():
+            try:
+                b.last.click(timeout=2000)
+                p.wait_for_timeout(1200)
+                break
+            except Exception:
+                pass
+    st = "PRIVATE" if private else "PUBLIC"
+    log(f"  → Đã chuyển tài khoản sang chế độ {st}")
+    return True, f"Đã chuyển sang {st}"
+
+
+# =====================================================================
+# 31. ĐỔI QUYỀN RIÊNG TƯ VIDEO HÀNG LOẠT TRÊN KÊNH (THEO ĐIỀU KIỆN)
+# =====================================================================
+def bulk_update_videos_privacy(
+    ses: TikTokSession,
+    acc: dict,
+    target_privacy: str = "private",
+    max_views: int | None = None,
+    only_flagged: bool = False,
+    stop=None,
+    log: Callable[[str], None] = lambda _m: None,
+) -> tuple[int, int]:
+    """Lọc video trên kênh (tất cả / view <= max_views / video vi phạm) rồi đổi quyền riêng tư hàng loạt."""
+    vids = api_list_channel_videos(acc, stop=stop)
+    if not vids:
+        vids = ses.list_channel_videos(max_rounds=40, stop=stop)
+    if not vids:
+        return 0, 0
+
+    want_labels = {
+        "private": ("chỉ mình tôi", "only me", "only you", "private"),
+        "public": ("mọi người", "công khai", "everyone", "public"),
+        "friends": ("bạn bè", "friends"),
+    }.get(target_privacy, ())
+
+    targets: list[str] = []
+    for v in vids:
+        cur_p = (v.get("privacy") or "").lower()
+        if want_labels and any(w in cur_p for w in want_labels):
+            continue
+        if only_flagged:
+            st = (v.get("stage") or "").lower()
+            viol = (v.get("violation_detail") or "").strip()
+            if not viol and not any(k in st for k in ("vi phạm", "hạn chế", "muted", "removed", "ineligible")):
+                continue
+        if max_views is not None and int(v.get("views") or 0) > max_views:
+            continue
+        if v.get("video_id"):
+            targets.append(str(v["video_id"]))
+
+    if not targets:
+        return 0, len(vids)
+
+    log(f"  → Tìm thấy {len(targets)}/{len(vids)} video khớp điều kiện, đang đổi sang '{target_privacy}'...")
+    done = ses.set_video_privacy(targets, target_privacy)
+    return done, len(targets)

@@ -21,7 +21,10 @@ DEFAULTS = {
     "gpm_flavor": "global",
     "gpm_base_url": "http://127.0.0.1:9495",
     "dongvan_api_key": "",
-    "window_scale": 0.6,
+    "window_scale": 1.0,
+    "browser_grid_cols": 0,          # 0 = Tự động chia cột không đè nhau (vd: 2, 3, 4)
+    "browser_win_w": 0,              # 0 = Tự động vừa màn hình (px)
+    "browser_win_h": 0,              # 0 = Tự động vừa màn hình (px)
     "threads": 5,                    # số luồng check / chạy song song
     "upload_threads": 2,             # số luồng upload song song
     "delay_between_posts": 1,        # giây nghỉ giữa 2 video cùng 1 tài khoản
@@ -40,7 +43,9 @@ DEFAULTS = {
     "embed_monitor": True,           # "Đưa vào màn hình"
     "auto_clean_cache": False,       # "Auto dọn cache"
     "clean_on_exit": False,          # "Dọn cache tất cả dự án trước khi thoát"
-    "browser_mode": "gpm",           # gpm
+    "browser_mode": "camoufox",      # camoufox (Firefox C++ Anti-Detect) | builtin (Chrome) | gpm
+    "camoufox_geoip": True,          # Tự khớp Quốc gia / Múi giờ / Ngôn ngữ theo IP Proxy hoặc VPN
+    "camoufox_humanize": True,       # Mô phỏng di chuyển chuột tự nhiên như người thật
     # Tab Auto YouTube -> TikTok
     "yt_interval_sec": 1200,         # Giây quét lại
     "yt_recent_min": 1200,           # Quét video mới trong (phút)

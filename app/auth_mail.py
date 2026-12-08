@@ -44,6 +44,7 @@ def parse_cookies(cookie_string: str, default_domain: str = ".tiktok.com") -> li
     text = (cookie_string or "").strip()
     if not text:
         return []
+    exp = int(time.time()) + 86400 * 180
     cookies: list[dict] = []
     if text.startswith("{") or text.startswith("["):
         try:
@@ -61,6 +62,7 @@ def parse_cookies(cookie_string: str, default_domain: str = ".tiktok.com") -> li
                         "value": str(c["value"]),
                         "domain": str(c.get("domain") or default_domain),
                         "path": str(c.get("path") or "/"),
+                        "expires": float(c.get("expires") or c.get("expirationDate") or exp),
                     })
             if cookies:
                 return cookies
@@ -71,7 +73,7 @@ def parse_cookies(cookie_string: str, default_domain: str = ".tiktok.com") -> li
             k, v = part.strip().split("=", 1)
             k = k.strip()
             if k:
-                cookies.append({"name": k, "value": v.strip(), "domain": default_domain, "path": "/"})
+                cookies.append({"name": k, "value": v.strip(), "domain": default_domain, "path": "/", "expires": exp})
     return cookies
 
 

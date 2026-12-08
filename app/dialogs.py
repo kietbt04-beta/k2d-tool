@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import config, tiktok_api, winembed
 from .auth_mail import fetch_mailbox, generate_totp
 from .gpm_client import GPMClient, GPMError
-from .local_browser import BROWSER_DIR
+from .local_browser import BROWSER_DIR, load_or_create_fingerprint
 from .ui_theme import (
     BG, BLUE, BORDER, CARD, CORAL, CYAN, FG, FONT, FONT_B, FONT_S, GREEN, INPUT, MUTED, ORANGE, PANEL, PURPLE,
     RED, VIOLET, YELLOW,
@@ -67,6 +67,7 @@ class ProfileDlg(Dlg):
             "passmail_kp": tk.StringVar(value=val("passmail_kp")),
             "refresh_token": tk.StringVar(value=val("refresh_token")),
             "client_id": tk.StringVar(value=val("client_id")),
+            "music_query": tk.StringVar(value=val("music_query")),
         }
 
         body = tk.Frame(self, bg=BG)
@@ -204,7 +205,13 @@ class ProfileDlg(Dlg):
                        font=("Segoe UI", 8, "bold underline"), cursor="hand2")
         lk2.pack(side="right")
         lk2.bind("<Button-1>", lambda _e: self._check_mail("get_code_mail"))
-        entry(right, self.v["client_id"], 52).pack(fill="x", pady=(1, 2), ipady=3)
+        entry(right, self.v["client_id"], 52).pack(fill="x", pady=(1, 4), ipady=3)
+
+        # Từ khóa nhạc nền TikTok Studio tự gắn khi Upload
+        label(right, "🎵 Từ khóa nhạc nền TikTok khi Upload (tùy chọn):", FG, FONT_S).pack(anchor="w")
+        e_mus = entry(right, self.v["music_query"], 52, "VD: lofi chill, trending... (trống = giữ nhạc gốc)")
+        e_mus.pack(fill="x", pady=(1, 2), ipady=3)
+        self._ph_entries["music_query"] = e_mus
 
     @staticmethod
     def _toggle_show(w: tk.Entry):
@@ -350,7 +357,7 @@ class BulkAddDlg(Dlg):
         rc = tk.Frame(right, bg=PANEL)
         rc.pack(fill="both", expand=True)
         self.rules_lb = tk.Listbox(rc, width=42, height=8, bg=PANEL, fg=FG, relief="flat", bd=0,
-                                   selectbackground="#2d1f4d", selectforeground="#fff", font=FONT_S, cursor="hand2")
+                                   selectbackground="#86c88a", selectforeground="#111111", font=FONT_S, cursor="hand2")
         rsb = ttk.Scrollbar(rc, orient="vertical", command=self.rules_lb.yview)
         self.rules_lb.config(yscrollcommand=rsb.set)
         self.rules_lb.pack(side="left", fill="both", expand=True)
@@ -419,8 +426,11 @@ class BulkAddDlg(Dlg):
             try:
                 if mode == "gpm":
                     pid = self.app._gpm().create_profile(name, self.app._raw_proxy(proxy, self.ptype.get())).id
+                    btype = "gpm"
                 else:
                     pid = "local-" + uuid.uuid4().hex[:10]
+                    load_or_create_fingerprint(pid)
+                    btype = "local"
                 self.app.db.add_account(
                     pid, name,
                     username=user,
@@ -436,7 +446,7 @@ class BulkAddDlg(Dlg):
                     ptype=self.ptype.get(),
                     cookie=d.get("cookie", ""),
                     project=project,
-                    browser_type=mode,
+                    browser_type=btype,
                 )
                 ok += 1
             except GPMError as e:
@@ -499,7 +509,7 @@ class ExportTxtDlg(Dlg):
         prev_box = tk.LabelFrame(self, text=" Xem Trước Kết Quả (Live Preview) ", bg=BG, fg=CYAN, font=FONT_B,
                                  bd=1, relief="solid", highlightbackground=BORDER)
         prev_box.pack(fill="both", expand=True, pady=(0, 8))
-        self.prev = tk.Text(prev_box, width=96, height=12, bg=INPUT, fg="#a7f3d0", relief="flat",
+        self.prev = tk.Text(prev_box, width=96, height=12, bg=INPUT, fg=FG, relief="flat",
                             font=("Consolas", 9), wrap="none")
         self.prev.pack(fill="both", expand=True, padx=6, pady=6)
 
@@ -947,7 +957,10 @@ class SettingsDlg(Dlg):
     FIELDS = [
         ("gpm_flavor", "Loại GPM (global = Global v1, gpm = GPM VN v3)", ["global", "gpm"]),
         ("gpm_base_url", "GPM Local API URL", None),
-        ("window_scale", "Tỷ lệ cửa sổ trình duyệt", None),
+        ("window_scale", "Tỷ lệ cửa sổ GPM (window_scale)", None),
+        ("browser_grid_cols", "Số cột xếp cửa sổ Chrome (0 = Tự động chia đều)", None),
+        ("browser_win_w", "Rộng mỗi cửa sổ Chrome px (0 = Tự động vừa màn)", None),
+        ("browser_win_h", "Cao mỗi cửa sổ Chrome px (0 = Tự động vừa màn)", None),
         ("max_videos_per_account", "Số video tối đa / tài khoản / lượt", None),
         ("delay_between_posts", "Nghỉ giữa 2 video (giây)", None),
         ("delay_between_accounts", "Nghỉ giữa 2 tài khoản (giây)", None),
@@ -960,7 +973,10 @@ class SettingsDlg(Dlg):
         ("delete_video_after_upload", "Xoá file video sau khi đăng thành công", bool),
         ("close_profile_after", "Đóng profile sau khi chạy xong", bool),
     ]
-    INTS = ("max_videos_per_account", "delay_between_posts", "delay_between_accounts", "repeat_minutes")
+    INTS = (
+        "browser_grid_cols", "browser_win_w", "browser_win_h",
+        "max_videos_per_account", "delay_between_posts", "delay_between_accounts", "repeat_minutes",
+    )
 
     def __init__(self, parent):
         super().__init__(parent, "Cài đặt hệ thống — K2D TOOL v2.0")
@@ -1088,8 +1104,8 @@ class ProfileDataWindow(tk.Toplevel):
         f.pack(fill="both", expand=True)
         for k, title, _ in cols:
             self.tree.heading(k, text=title, command=lambda k=k: self.sort_by(k))
-        self.tree.tag_configure("warn", foreground="#fbbf24")
-        self.tree.tag_configure("zero", foreground="#f87171")
+        self.tree.tag_configure("warn", foreground="#b45309")
+        self.tree.tag_configure("zero", foreground="#dc2626")
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self.sel_lbl.config(text=f"Đã chọn: {len(self.tree.selection())}"))
 
         act = tk.Frame(t, bg=BG)
@@ -1133,10 +1149,10 @@ class ProfileDataWindow(tk.Toplevel):
             f.pack(fill="x", pady=5)
             self.cards[key] = (v, u)
 
-        cols = [("stt", "STT", 40), ("run", "Run", 42), ("title", "Tiêu đề video", 340), ("views", "Tổng view", 82),
-                ("likes", "Tổng like", 72), ("cmt", "Tổng cmt", 72), ("share", "Tổng share", 72),
-                ("priv", "Trạng thái", 95), ("red", "Lỗi dòng đỏ", 115), ("posted", "Thời gian đăng", 145),
-                ("id", "Vi...", 70)]
+        cols = [("stt", "STT", 42), ("run", "Run", 44), ("title", "Tiêu đề video", 330), ("views", "Tổng view", 86),
+                ("likes", "Tổng like", 84), ("cmt", "Tổng cmt", 84), ("share", "Tổng share", 90),
+                ("priv", "Trạng thái", 96), ("red", "Lỗi dòng đỏ", 118), ("posted", "Thời gian đăng", 145),
+                ("id", "Vi...", 66)]
         f, self.ctree = make_tree(body, cols, 18)
         f.pack(side="left", fill="both", expand=True)
         for k, title, _ in cols:
@@ -1144,9 +1160,10 @@ class ProfileDataWindow(tk.Toplevel):
                 self.ctree.heading(k, text=title, command=lambda: self._toggle_all_checked(self.ctree, self.c_checked))
             else:
                 self.ctree.heading(k, text=title, command=lambda k=k: self.sort_by(k))
-        self.ctree.tag_configure("ok", foreground="#86efac")
+        self.ctree.tag_configure("ok", foreground="#15803d")
         self.ctree.tag_configure("warn", foreground=ORANGE)
-        self.ctree.bind("<Button-1>", lambda e: self._on_check_click(e, self.ctree, self.c_checked))
+        self.ctree.bind("<ButtonPress-1>", lambda e: self._on_check_click(e, self.ctree, self.c_checked), add="+")
+        self.ctree.bind("<B1-Motion>", lambda _e: self._clear_stale_checked(self.ctree, self.c_checked), add="+")
         self.ctree.bind("<Double-1>", lambda _e: self.open_web())
         self.ctree.bind("<Button-3>", lambda e: self._tree_menu(e, self.ctree, self.c_checked, False))
         self.ctree.bind("<<TreeviewSelect>>", lambda _e: self._update_counts())
@@ -1191,7 +1208,8 @@ class ProfileDataWindow(tk.Toplevel):
         f, self.vtree = make_tree(body, cols, 16)
         f.pack(side="left", fill="both", expand=True)
         self.vtree.heading("run", text="Run", command=lambda: self._toggle_all_checked(self.vtree, self.v_checked))
-        self.vtree.bind("<Button-1>", lambda e: self._on_check_click(e, self.vtree, self.v_checked))
+        self.vtree.bind("<ButtonPress-1>", lambda e: self._on_check_click(e, self.vtree, self.v_checked), add="+")
+        self.vtree.bind("<B1-Motion>", lambda _e: self._clear_stale_checked(self.vtree, self.v_checked), add="+")
         self.vtree.bind("<Double-1>", lambda _e: self.open_web())
         self.vtree.bind("<Button-3>", lambda e: self._tree_menu(e, self.vtree, self.v_checked, True))
         self.vtree.bind("<<TreeviewSelect>>", lambda _e: self._update_counts())
@@ -1304,6 +1322,17 @@ class ProfileDataWindow(tk.Toplevel):
                 tree.item(iid, values=vals)
         self._update_counts()
 
+    def _clear_stale_checked(self, tree, checked: set[str]):
+        if checked and len(tree.selection()) > 1:
+            for iid in list(checked):
+                if tree.exists(iid):
+                    vals = list(tree.item(iid, "values"))
+                    if len(vals) > 1:
+                        vals[1] = "[ ]"
+                        tree.item(iid, values=vals)
+            checked.clear()
+            self._update_counts()
+
     def _update_counts(self):
         c_cnt = len(self.c_checked) or len(self.ctree.selection())
         v_cnt = len(self.v_checked) or len(self.vtree.selection())
@@ -1314,7 +1343,7 @@ class ProfileDataWindow(tk.Toplevel):
         iid = tree.identify_row(event.y)
         if iid and iid not in tree.selection():
             tree.selection_set(iid)
-        m = tk.Menu(self, tearoff=0, bg=CARD, fg=FG, activebackground="#2d1f4d", activeforeground="#fff", font=FONT)
+        m = tk.Menu(self, tearoff=0, bg="#ffffff", fg=FG, activebackground="#86c88a", activeforeground="#111111", font=FONT)
         m.add_command(label="☑ Chọn tất cả", command=lambda: self._toggle_all_checked(tree, checked))
         m.add_command(label="🌐 Mở video trên web", command=self.open_web)
         m.add_separator()
@@ -1434,7 +1463,7 @@ class MonitorWindow(tk.Toplevel):
         # Top header
         top = tk.Frame(self, bg=CARD, highlightthickness=1, highlightbackground=BORDER, padx=10, pady=7)
         top.pack(fill="x", padx=8, pady=6)
-        tk.Label(top, text="Hàng chờ", bg="#2b1220", fg=CORAL, font=FONT_B,
+        tk.Label(top, text="Hàng chờ", bg="#dbeafe", fg=CORAL, font=FONT_B,
                  highlightthickness=1, highlightbackground=CORAL, padx=8, pady=2).pack(side="left", padx=(0, 8))
         label(top, "◈ Màn hình theo dõi trực tiếp", CYAN, FONT_B, bg=CARD).pack(side="left")
         self.flt = tk.StringVar()
@@ -1469,12 +1498,12 @@ class MonitorWindow(tk.Toplevel):
         body.add(left_wrap, minsize=310, width=360)
 
         # Right embedded browser grid
-        self.grid_area = tk.Frame(body, bg="#07080d", highlightthickness=1, highlightbackground=VIOLET)
+        self.grid_area = tk.Frame(body, bg="#f8fafc", highlightthickness=1, highlightbackground=BORDER)
         body.add(self.grid_area, minsize=600)
         self.empty = label(
             self.grid_area,
             "◈ Chưa có tab nào đang upload.\nBấm ▶ Bắt đầu hoặc ▶ Chạy trên từng kênh để theo dõi trực tiếp tại đây!",
-            MUTED, FONT_B, bg="#07080d", justify="center",
+            MUTED, FONT_B, bg="#f8fafc", justify="center",
         )
         self.empty.place(relx=0.5, rely=0.5, anchor="center")
 
@@ -1501,7 +1530,7 @@ class MonitorWindow(tk.Toplevel):
         tk.Spinbox(row, from_=0, to=600, width=4, textvariable=self.delay, bg=INPUT, fg=FG,
                    buttonbackground=INPUT, relief="flat").pack(side="left", padx=4)
 
-        self.log = tk.Text(bot, width=54, height=4, bg="#03070f", fg="#fca5a5", relief="flat",
+        self.log = tk.Text(bot, width=54, height=4, bg="#ffffff", fg="#b91c1c", relief="flat",
                            font=("Consolas", 8), highlightthickness=1, highlightbackground=BORDER)
         self.log.pack(side="right", padx=(8, 0))
 
@@ -1620,12 +1649,13 @@ class MonitorWindow(tk.Toplevel):
                 tk.Button(vr, text="x", command=lambda vid=v["id"]: self._remove_video(vid),
                           bg=PANEL, fg=RED, relief="flat", bd=0, font=FONT_S, cursor="hand2").pack(side="right", padx=(4, 0))
                 if step_txt:
-                    tk.Label(vr, text=step_txt, bg="#251842", fg=CYAN, font=("Segoe UI", 7, "bold"),
-                             highlightthickness=1, highlightbackground=VIOLET, padx=4, pady=0).pack(side="right", padx=(3, 0))
-                tk.Label(vr, text=st_txt, bg="#102b22" if st_col == GREEN else PANEL, fg=st_col,
+                    tk.Label(vr, text=step_txt, bg="#36a5ff", fg="#ffffff", font=("Segoe UI", 7, "bold"),
+                             padx=5, pady=1).pack(side="right", padx=(3, 0))
+                st_bg = "#86c88a" if st_txt == "Done" else ("#36a5ff" if st_txt == "Đang chạy" else ("#ef5350" if st_col == RED else "#e8d6c2"))
+                st_fg = "#ffffff" if st_txt == "Đang chạy" or st_col == RED else "#111111"
+                tk.Label(vr, text=st_txt, bg=st_bg, fg=st_fg,
                          font=("Segoe UI", 7, "bold"),
-                         highlightthickness=1 if st_col == GREEN else 0, highlightbackground=GREEN,
-                         padx=4, pady=0).pack(side="right")
+                         padx=5, pady=1).pack(side="right")
 
             st_color = GREEN if live_st.startswith("Done") else MUTED
             label(card, f"Trạng thái: {live_st}", st_color, FONT_S, bg=CARD).pack(anchor="e", pady=(3, 0))
@@ -1645,7 +1675,7 @@ class MonitorWindow(tk.Toplevel):
         live = self.app.runner.live_snapshot()
         for n, (aid, info) in enumerate(live.items(), 1):
             if aid not in self.tiles:
-                box = tk.Frame(self.grid_area, bg="#07080d", highlightthickness=1, highlightbackground=CORAL)
+                box = tk.Frame(self.grid_area, bg="#ffffff", highlightthickness=1, highlightbackground=BORDER)
                 hdr = tk.Frame(box, bg=CARD, height=28)
                 hdr.pack(fill="x")
                 hdr.pack_propagate(False)
@@ -1655,7 +1685,7 @@ class MonitorWindow(tk.Toplevel):
                 lbl_m.pack(side="left", padx=4)
                 lbl_r = label(hdr, "", CYAN, FONT_S, bg=CARD)
                 lbl_r.pack(side="right", padx=8)
-                inner = tk.Frame(box, bg="#07080d")
+                inner = tk.Frame(box, bg="#ffffff")
                 inner.pack(fill="both", expand=True)
                 inner.bind("<Configure>", lambda _e, a=aid: self._fit(a))
                 self.tiles[aid] = {"frame": box, "lbl_l": lbl_l, "lbl_m": lbl_m, "lbl_r": lbl_r,

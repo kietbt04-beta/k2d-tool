@@ -58,6 +58,7 @@ class UploadJob:
     mode: str = "post"         # post | schedule | draft | dry_run
     privacy: str = "public"    # public | friends | private
     cover: str = ""            # đường dẫn ảnh bìa (trống = TikTok tự chọn)
+    music_query: str = ""      # từ khóa nhạc nền TikTok Studio (trống = giữ nhạc gốc)
 
 
 PRIVACY_LABELS = {
@@ -157,16 +158,44 @@ Log = Callable[[str], None]
 class TikTokSession:
     """Một phiên làm việc trên 1 profile GPM đã start. Dùng làm context manager."""
 
-    def __init__(self, cdp_url: str, log: Log = print, upload_url: str = UPLOAD_URL):
+    def __init__(self, cdp_url: str, log: Log = print, upload_url: str = UPLOAD_URL, reuse_page: bool = False):
         self.cdp_url = cdp_url
         self.log = log
         self.upload_url = upload_url
+        self.reuse_page = reuse_page
+        self._owns_page = False
         self._pw = None
+        self._cf_cm = None
         self.browser = None
         self.page: Page | None = None
         self._fast_scan_on = False
 
     def __enter__(self) -> "TikTokSession":
+        # Chế độ Camoufox (nhân Firefox Anti-Detect C++ chạy Persistent Context ngay trên thread này)
+        if self.cdp_url.startswith("camoufox://"):
+            from camoufox.sync_api import Camoufox
+            from .camoufox_browser import CAMOUFOX
+
+            token = self.cdp_url[len("camoufox://"):]
+            kwargs = CAMOUFOX.pop_prepared(token)
+            if not kwargs:
+                raise RuntimeError("Phiên Camoufox đã hết hạn hoặc không hợp lệ")
+            try:
+                self._cf_cm = Camoufox(**kwargs)
+                ctx = self._cf_cm.__enter__()
+            except Exception as first_err:
+                if kwargs.get("geoip"):
+                    self.log(f"  ⚠ GeoIP không dò được IP ({str(first_err)[:60]}), mở lại không dùng GeoIP...")
+                    kwargs["geoip"] = False
+                    self._cf_cm = Camoufox(**kwargs)
+                    ctx = self._cf_cm.__enter__()
+                else:
+                    raise
+            self.browser = ctx
+            self.page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            self.page.set_default_timeout(25000)
+            return self
+
         # Chờ cổng CDP cục bộ mở xong bằng HTTP nhẹ (/json/version) tối đa 25s để tránh ECONNREFUSED khi GPM khởi chạy chậm
         if self.cdp_url.startswith("http://"):
             ver_url = self.cdp_url.rstrip("/") + "/json/version"
@@ -198,8 +227,29 @@ class TikTokSession:
             safe_err = re.sub(r"([?&]token=)[^&\s]+", r"\1[REDACTED]", str(last_err), flags=re.I)
             raise RuntimeError(f"Không kết nối được CDP {safe_url}: {safe_err}")
         ctx = self.browser.contexts[0] if self.browser.contexts else self.browser.new_context()
-        self.page = ctx.new_page()
+        # Chỉ tiêm script cấu hình khi chạy tự động (không can thiệp khi mở thủ công reuse_page=True)
+        fp = None
+        if not self.reuse_page:
+            try:
+                from .local_browser import LOCAL, build_stealth_js
+                fp = LOCAL.fingerprint_for_cdp(self.cdp_url)
+                if fp:
+                    ctx.add_init_script(build_stealth_js(fp))
+            except Exception:
+                fp = None
+        if self.reuse_page and ctx.pages:
+            self.page = ctx.pages[0]
+            self._owns_page = False
+        else:
+            self.page = ctx.new_page()
+            self._owns_page = True
         self.page.set_default_timeout(25000)
+        if fp and fp.get("timezone"):
+            try:
+                cdp_ses = ctx.new_cdp_session(self.page)
+                cdp_ses.send("Emulation.setTimezoneOverride", {"timezoneId": fp["timezone"]})
+            except Exception:
+                pass
         return self
 
     def enable_fast_scan(self) -> None:
@@ -229,8 +279,15 @@ class TikTokSession:
             self._fast_scan_on = False
 
     def __exit__(self, *exc) -> None:
+        if self._cf_cm is not None:
+            try:
+                self._cf_cm.__exit__(*exc)
+            except Exception:
+                pass
+            self._cf_cm = None
+            return
         try:
-            if self.page:
+            if self.page and self._owns_page:
                 self.page.close()
         except Exception:
             pass
@@ -543,6 +600,62 @@ class TikTokSession:
         p.wait_for_timeout(1000)
         self.log("  → Đã đặt ảnh bìa")
 
+    def _attach_music(self, query: str) -> None:
+        """Mở trình chỉnh sửa video TikTok Studio để tìm và gắn nhạc nền theo từ khóa."""
+        q = (query or "").strip()
+        if not q:
+            return
+        p = self.page
+        edit_btn = p.locator("button, [role='button']").filter(
+            has_text=re.compile(r"Chỉnh sửa video|Edit video", re.I)
+        )
+        if not edit_btn.count():
+            self.log("  ⚠ Không thấy nút 'Chỉnh sửa video' để gắn nhạc, bỏ qua.")
+            return
+        edit_btn.first.click()
+        p.wait_for_timeout(2500)
+        dlg = p.locator('[role="dialog"], .TUXModal, [class*="Modal"], [class*="editor"]').last
+        try:
+            # Chuyển sang tab Âm thanh / Sounds
+            for txt in ("Âm thanh", "Sounds", "Nhạc", "Music"):
+                tab = dlg.get_by_text(txt, exact=True)
+                if tab.count():
+                    tab.first.click()
+                    p.wait_for_timeout(1000)
+                    break
+            search_inp = dlg.locator('input[type="search"], input[placeholder*="Tìm"], input[placeholder*="Search"]')
+            if search_inp.count():
+                search_inp.first.click()
+                search_inp.first.fill(q)
+                p.keyboard.press("Enter")
+                p.wait_for_timeout(2500)
+            # Bấm nút Dùng / Use / + ở bài hát đầu tiên
+            use_btn = dlg.locator("button, [role='button']").filter(
+                has_text=re.compile(r"^(Dùng|Sử dụng|Use|Thêm|Add|\+)$", re.I)
+            )
+            if not use_btn.count():
+                raise RuntimeError(f"Không tìm thấy bài hát nào cho '{q}'")
+            use_btn.first.click()
+            p.wait_for_timeout(1800)
+            # Lưu chỉnh sửa
+            for txt in ("Lưu chỉnh sửa", "Save edits", "Lưu", "Save"):
+                b = dlg.get_by_role("button", name=re.compile(f"^{txt}$", re.I))
+                if b.count() and b.last.is_enabled():
+                    b.last.click()
+                    p.wait_for_timeout(2000)
+                    self.log(f"  → Đã gắn nhạc nền TikTok: '{q}'")
+                    return
+            raise RuntimeError("Không thấy nút Lưu chỉnh sửa nhạc")
+        except Exception:
+            for txt in ("Hủy", "Cancel", "Đóng", "Close"):
+                try:
+                    dlg.get_by_role("button", name=re.compile(f"^{txt}$", re.I)).first.click(timeout=1500)
+                    break
+                except Exception:
+                    pass
+            p.keyboard.press("Escape")
+            raise
+
     def _check_moderation(self) -> None:
         modal = self.page.locator('.TUXModal', has_text=MODERATION_TEXT)
         try:
@@ -592,6 +705,12 @@ class TikTokSession:
                 self._set_cover(job.cover)
             except Exception as e:  # noqa: BLE001
                 self.log(f"  ⚠ Không đặt được ảnh bìa: {e}")
+        if job.music_query:
+            step("Gắn nhạc nền")
+            try:
+                self._attach_music(job.music_query)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"  ⚠ Không gắn được nhạc '{job.music_query}': {e}")
         if job.privacy != "public":
             step("Quyền riêng tư")
         self._set_privacy(job.privacy)

@@ -72,6 +72,18 @@ CREATE TABLE IF NOT EXISTS videos (
     error         TEXT DEFAULT '',
     updated_at    TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS proxy_store (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    proxy       TEXT UNIQUE NOT NULL,
+    ptype       TEXT DEFAULT 'http',
+    status      TEXT DEFAULT 'Chưa check',
+    latency_ms  INTEGER DEFAULT 0,
+    exit_ip     TEXT DEFAULT '',
+    country     TEXT DEFAULT '',
+    timezone    TEXT DEFAULT '',
+    checked_at  TEXT DEFAULT '',
+    note        TEXT DEFAULT ''
+);
 """
 
 ACCOUNT_EXTRA_COLS = (
@@ -107,6 +119,9 @@ ACCOUNT_EXTRA_COLS = (
     ("vat", "TEXT DEFAULT 'No'"),
     ("paypal", "TEXT DEFAULT 'No'"),
     ("browser_type", "TEXT DEFAULT 'gpm'"),
+    ("color_row", "TEXT DEFAULT ''"),
+    ("music_query", "TEXT DEFAULT ''"),
+    ("avt_path", "TEXT DEFAULT ''"),
 )
 
 CHANNEL_VIDEO_EXTRA_COLS = (
@@ -122,6 +137,7 @@ VIDEO_EXTRA_COLS = (
     ("source", "TEXT DEFAULT 'Máy tính'"),
     ("uid", "TEXT DEFAULT ''"),
     ("queued", "INTEGER DEFAULT 0"),
+    ("original_link", "TEXT DEFAULT ''"),
 )
 
 
@@ -319,13 +335,13 @@ class DB:
     # -------------------------------------------------------------- videos
     def add_video(self, path: str, account_id: int | None = None, caption: str = "",
                   source: str = "Máy tính", privacy: str = "public", cover: str = "",
-                  schedule_at: str = "", queued: int = 0) -> int:
+                  schedule_at: str = "", queued: int = 0, original_link: str = "") -> int:
         uid = str(uuid.uuid4())
         cap = caption or Path(path).stem
         return self.x(
-            """INSERT INTO videos(account_id, path, caption, source, privacy, cover, schedule_at, uid, queued)
-               VALUES(?,?,?,?,?,?,?,?,?)""",
-            (account_id, str(path), cap, source, privacy, cover, schedule_at, uid, queued))
+            """INSERT INTO videos(account_id, path, caption, source, privacy, cover, schedule_at, uid, queued, original_link)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (account_id, str(path), cap, source, privacy, cover, schedule_at, uid, queued, original_link))
 
     def load_folder(self, acc_id: int | None, folder: str, source: str = "Folder") -> int:
         """Thêm các video trong thư mục vào bảng video. Nếu acc_id=None thì chưa gán kênh."""
@@ -393,3 +409,45 @@ class DB:
     def mark_uploaded(self, acc_id: int) -> None:
         self.x("UPDATE accounts SET uploaded=uploaded+1, last_upload=? WHERE id=?",
                (datetime.now().strftime("%Y-%m-%d %H:%M"), acc_id))
+
+    # --------------------------------------------------------- proxy store
+    def proxies(self) -> list[sqlite3.Row]:
+        return self.q("SELECT * FROM proxy_store ORDER BY id DESC")
+
+    def add_proxies(self, lines: list[str], ptype: str = "http", note: str = "") -> int:
+        added = 0
+        with self.lock:
+            for raw in lines:
+                s = raw.strip()
+                if not s:
+                    continue
+                pt = ptype
+                for prefix in ("http://", "https://", "socks5://", "socks4://"):
+                    if s.lower().startswith(prefix):
+                        pt = prefix.split("://")[0].replace("https", "http")
+                        s = s[len(prefix):]
+                        break
+                cur = self.conn.execute(
+                    "INSERT OR IGNORE INTO proxy_store(proxy, ptype, note) VALUES(?,?,?)",
+                    (s, pt, note),
+                )
+                if cur.rowcount:
+                    added += 1
+            self.conn.commit()
+        return added
+
+    def update_proxy(self, pid: int, **fields) -> None:
+        if not fields:
+            return
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.x(f"UPDATE proxy_store SET {cols} WHERE id=?", (*fields.values(), pid))
+
+    def delete_proxies(self, ids: list[int]) -> None:
+        for pid in ids:
+            self.x("DELETE FROM proxy_store WHERE id=?", (pid,))
+
+    def clear_dead_proxies(self) -> int:
+        with self.lock:
+            cur = self.conn.execute("DELETE FROM proxy_store WHERE status LIKE 'Die%' OR status LIKE 'Lỗi%'")
+            self.conn.commit()
+            return cur.rowcount
