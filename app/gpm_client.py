@@ -1,4 +1,4 @@
-"""Client cho Local API của GPM (Global v1 & VN v3) và Orbita (GoLogin Local API)."""
+"""Client cho Local API của GPM (Global v1 & VN v3)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -178,40 +178,3 @@ class GPMClient:
             self._get(f"profiles/delete/{profile_id}", {"mode": "hard" if hard else "soft"})
         else:
             self._get(f"profiles/delete/{profile_id}", {"mode": 2 if hard else 1})
-
-
-class OrbitaClient:
-    """Client cho GoLogin / Orbita Local API (mặc định http://127.0.0.1:36912)."""
-
-    def __init__(self, base_url: str = "http://127.0.0.1:36912", token: str = "", timeout: int = 60):
-        self.base = base_url.rstrip("/")
-        self.token = token
-        self.timeout = timeout
-        self.s = requests.Session()
-        if token:
-            self.s.headers["Authorization"] = f"Bearer {token}"
-
-    def start(self, profile_id: str, **_kw) -> StartResult:
-        try:
-            r = self.s.post(f"{self.base}/browser/start-profile",
-                            json={"profileId": profile_id, "sync": True}, timeout=self.timeout)
-            r.raise_for_status()
-            data = r.json()
-        except requests.RequestException as e:
-            raise GPMError(f"Không kết nối được Orbita/GoLogin ({self.base}): {e}") from e
-        ws = data.get("wsUrl") or data.get("remoteDebuggingAddress") or ""
-        port = data.get("port")
-        if port and not ws:
-            ws = f"http://127.0.0.1:{port}"
-        if not ws:
-            raise GPMError(f"Orbita không trả về cổng debug: {data}")
-        if ws.startswith("ws://"):
-            # convert ws://127.0.0.1:PORT/devtools/... -> http://127.0.0.1:PORT
-            ws = "http://" + ws[5:].split("/", 1)[0]
-        return StartResult(profile_id=profile_id, cdp_url=ws, pid=int(data.get("pid") or 0))
-
-    def stop(self, profile_id: str) -> None:
-        try:
-            self.s.post(f"{self.base}/browser/stop-profile", json={"profileId": profile_id}, timeout=15)
-        except Exception:
-            pass

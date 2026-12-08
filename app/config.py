@@ -20,10 +20,6 @@ DEFAULTS = {
     #      "gpm"    = GPM Login bản VN (API v3, mặc định cổng 19995)
     "gpm_flavor": "global",
     "gpm_base_url": "http://127.0.0.1:9495",
-    "orbita_base_url": "http://127.0.0.1:36912",
-    "gologin_enabled": False,
-    "gologin_mode": "local",         # local (Desktop Orbita :36912) | cloud (GoLogin Cloud Browser)
-    "gologin_token": "",             # chỉ giữ key tương thích ngược; token thật lưu mã hóa DPAPI trong data/.gologin_token.dpapi
     "dongvan_api_key": "",
     "window_scale": 0.6,
     "threads": 5,                    # số luồng check / chạy song song
@@ -44,7 +40,7 @@ DEFAULTS = {
     "embed_monitor": True,           # "Đưa vào màn hình"
     "auto_clean_cache": False,       # "Auto dọn cache"
     "clean_on_exit": False,          # "Dọn cache tất cả dự án trước khi thoát"
-    "browser_mode": "gpm",           # gpm | chromium | orbita
+    "browser_mode": "gpm",           # gpm
     # Tab Auto YouTube -> TikTok
     "yt_interval_sec": 1200,         # Giây quét lại
     "yt_recent_min": 1200,           # Quét video mới trong (phút)
@@ -75,20 +71,8 @@ def load() -> dict:
     if SETTINGS_FILE.exists():
         try:
             loaded = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-            loaded.pop("yt_rights_ack", None)
-            # Di chuyển token GoLogin dạng văn bản thuần (nếu có từ bản cũ) sang lưu mã hóa DPAPI
-            legacy_tok = str(loaded.get("gologin_token") or "").strip()
-            if legacy_tok:
-                try:
-                    from .gologin_provider import TOKEN_STORE
-                    if not TOKEN_STORE.has_token():
-                        TOKEN_STORE.save(legacy_tok)
-                    loaded["gologin_token"] = ""
-                    loaded.setdefault("gologin_enabled", True)
-                    SETTINGS_FILE.write_text(json.dumps(loaded, ensure_ascii=False, indent=2), encoding="utf-8")
-                except Exception:
-                    pass
-            loaded["gologin_token"] = ""
+            for stale_k in ("yt_rights_ack", "gologin_token", "gologin_enabled", "gologin_mode", "orbita_base_url"):
+                loaded.pop(stale_k, None)
             data.update(loaded)
         except Exception:
             pass
@@ -108,6 +92,7 @@ def load() -> dict:
 
 def save(data: dict) -> None:
     clean = dict(data)
-    clean["gologin_token"] = ""  # không bao giờ lưu GoLogin API token dạng văn bản thuần trong settings.json
+    for stale_k in ("gologin_token", "gologin_enabled", "gologin_mode", "orbita_base_url"):
+        clean.pop(stale_k, None)
     with _lock:
         SETTINGS_FILE.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")

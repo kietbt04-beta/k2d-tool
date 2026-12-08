@@ -18,10 +18,9 @@ from .config import SCREENSHOT_DIR
 from .db import DB
 from .dialogs import (
     AccountTrashDlg, AssignChannelDlg, AutoAppealDlg, BatchTitleDlg, BulkAddDlg, BulkProxyDlg,
-    ExportTxtDlg, GoLoginDlg, MinPayDlg, MonitorWindow, MoveProjectDlg, ProfileDataWindow, ProfileDlg,
+    ExportTxtDlg, MinPayDlg, MonitorWindow, MoveProjectDlg, ProfileDataWindow, ProfileDlg,
     SettingsDlg, VideoTrashDlg,
 )
-from .gologin_provider import GOLOGIN
 from .gpm_client import GPMClient, GPMError
 from .local_browser import LOCAL
 from .notifier import send_telegram
@@ -30,7 +29,7 @@ from .ui_theme import (
     INPUT, MUTED, ORANGE, PANEL, RED, SIDEBAR, STATUS_COLORS, VERSION, VIOLET, YELLOW,
     Dlg, FormDlg, TextDlg, check, entry, entry_val, gbtn, label, make_tree, nbtn,
 )
-from .worker import Runner, clean_browser_cache, sync_gologin_profiles, sync_profiles
+from .worker import Runner, clean_browser_cache, sync_profiles
 from .youtube_sync import YTWatcher
 
 
@@ -89,6 +88,9 @@ class App(tk.Tk):
         self.geometry("1580x920")
         self.minsize(1200, 720)
         self.configure(bg=BG)
+        self._icon_img: tk.PhotoImage | None = None
+        self._logo_img: tk.PhotoImage | None = None
+        self._load_icons()
         self.db = DB()
         self.logq: queue.Queue[str] = queue.Queue()
         self.yt_logq: queue.Queue[str] = queue.Queue()
@@ -113,7 +115,34 @@ class App(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._close)
         self.after(300, self._pump)
 
-    # ------------------------------------------------------------- style
+    # ------------------------------------------------------------- icons & style
+    def _load_icons(self):
+        assets = Path(__file__).resolve().parent / "assets"
+        ico = assets / "k2d_logo.ico"
+        if ico.exists():
+            try:
+                self.iconbitmap(default=str(ico))
+            except tk.TclError:
+                try:
+                    self.iconbitmap(str(ico))
+                except tk.TclError:
+                    pass
+        for name in ("k2d_logo_64.png", "k2d_logo.png"):
+            png = assets / name
+            if png.exists():
+                try:
+                    self._icon_img = tk.PhotoImage(file=str(png))
+                    self.iconphoto(True, self._icon_img)
+                    break
+                except tk.TclError:
+                    pass
+        logo_png = assets / "k2d_logo_44.png"
+        if logo_png.exists():
+            try:
+                self._logo_img = tk.PhotoImage(file=str(logo_png))
+            except tk.TclError:
+                self._logo_img = None
+
     def _style(self):
         st = ttk.Style(self)
         st.theme_use("clam")
@@ -150,18 +179,34 @@ class App(tk.Tk):
         sb_left.pack_propagate(False)
 
         # Brand block
-        brand = tk.Frame(sb_left, bg=SIDEBAR, padx=14, pady=14)
+        brand = tk.Frame(sb_left, bg=SIDEBAR, padx=12, pady=12)
         brand.pack(fill="x")
-        b_top = tk.Frame(brand, bg=SIDEBAR)
-        b_top.pack(anchor="w")
-        tk.Label(b_top, text="◈ ", bg=SIDEBAR, fg=CORAL, font=("Segoe UI", 16, "bold")).pack(side="left")
-        tk.Label(b_top, text="K2D", bg=SIDEBAR, fg=FG, font=("Segoe UI", 15, "bold")).pack(side="left")
-        tk.Label(b_top, text=" TOOL", bg=SIDEBAR, fg=CYAN, font=("Segoe UI", 15, "bold")).pack(side="left")
-        b_sub = tk.Frame(brand, bg=SIDEBAR)
-        b_sub.pack(anchor="w", pady=(3, 0))
-        tk.Label(b_sub, text="PRO EDITION", bg="#2a1636", fg=CORAL, font=("Segoe UI", 7, "bold"),
-                 highlightthickness=1, highlightbackground=CORAL, padx=6, pady=1).pack(side="left")
-        tk.Label(b_sub, text=f"  v{VERSION}", bg=SIDEBAR, fg=MUTED, font=FONT_S).pack(side="left")
+        if self._logo_img is not None:
+            tk.Label(brand, image=self._logo_img, bg=SIDEBAR, bd=0, highlightthickness=0).pack(
+                side="left", padx=(0, 10)
+            )
+            b_info = tk.Frame(brand, bg=SIDEBAR)
+            b_info.pack(side="left", fill="both", expand=True)
+            b_top = tk.Frame(b_info, bg=SIDEBAR)
+            b_top.pack(anchor="w")
+            tk.Label(b_top, text="K2D", bg=SIDEBAR, fg=FG, font=("Segoe UI", 14, "bold")).pack(side="left")
+            tk.Label(b_top, text=" TOOL", bg=SIDEBAR, fg=CYAN, font=("Segoe UI", 14, "bold")).pack(side="left")
+            b_sub = tk.Frame(b_info, bg=SIDEBAR)
+            b_sub.pack(anchor="w", pady=(3, 0))
+            tk.Label(b_sub, text="PRO EDITION", bg="#2a1636", fg=CORAL, font=("Segoe UI", 7, "bold"),
+                     highlightthickness=1, highlightbackground=CORAL, padx=5, pady=1).pack(side="left")
+            tk.Label(b_sub, text=f" v{VERSION}", bg=SIDEBAR, fg=MUTED, font=FONT_S).pack(side="left")
+        else:
+            b_top = tk.Frame(brand, bg=SIDEBAR)
+            b_top.pack(anchor="w")
+            tk.Label(b_top, text="◈ ", bg=SIDEBAR, fg=CORAL, font=("Segoe UI", 16, "bold")).pack(side="left")
+            tk.Label(b_top, text="K2D", bg=SIDEBAR, fg=FG, font=("Segoe UI", 15, "bold")).pack(side="left")
+            tk.Label(b_top, text=" TOOL", bg=SIDEBAR, fg=CYAN, font=("Segoe UI", 15, "bold")).pack(side="left")
+            b_sub = tk.Frame(brand, bg=SIDEBAR)
+            b_sub.pack(anchor="w", pady=(3, 0))
+            tk.Label(b_sub, text="PRO EDITION", bg="#2a1636", fg=CORAL, font=("Segoe UI", 7, "bold"),
+                     highlightthickness=1, highlightbackground=CORAL, padx=6, pady=1).pack(side="left")
+            tk.Label(b_sub, text=f"  v{VERSION}", bg=SIDEBAR, fg=MUTED, font=FONT_S).pack(side="left")
 
         tk.Frame(sb_left, bg=BORDER, height=1).pack(fill="x", padx=12, pady=(2, 10))
         label(sb_left, "KHÔNG GIAN LÀM VIỆC", MUTED, ("Segoe UI", 7, "bold"), bg=SIDEBAR).pack(anchor="w", padx=16, pady=(0, 4))
@@ -184,18 +229,9 @@ class App(tk.Tk):
         eng_card = tk.Frame(sb_left, bg=PANEL, highlightthickness=1, highlightbackground=BORDER, padx=10, pady=8)
         eng_card.pack(side="bottom", fill="x", padx=10, pady=8)
         label(eng_card, "TRÌNH DUYỆT ĐIỀU KHIỂN", MUTED, ("Segoe UI", 7, "bold"), bg=PANEL).pack(anchor="w", pady=(0, 4))
-        init_mode = self.settings.get("browser_mode", "gpm")
-        if init_mode not in ("gpm", "orbita"):
-            init_mode = "gpm"
-        self.mode_var = tk.StringVar(value=init_mode)
-        for text, val in (("GPM API", "gpm"), ("GoLogin (Orbita)", "orbita")):
-            tk.Radiobutton(
-                eng_card, text=text, value=val, variable=self.mode_var, bg=PANEL, fg=FG, selectcolor=INPUT,
-                activebackground=PANEL, activeforeground=CYAN, font=FONT_S, bd=0, anchor="w",
-                command=self._save_ui_settings,
-            ).pack(fill="x", pady=1)
-        nbtn(eng_card, "🌐 GoLogin Profiles", self.open_gologin, VIOLET, padx=6, pady=2, font=FONT_S).pack(fill="x", pady=(6, 3))
-        nbtn(eng_card, "🔄 Chuyển trình duyệt", self._cycle_browser_mode, CYAN, padx=6, pady=2, font=FONT_S).pack(fill="x", pady=(0, 5))
+        self.mode_var = tk.StringVar(value="gpm")
+        label(eng_card, "●  GPM API (Local)", GREEN, FONT_B, bg=PANEL).pack(anchor="w", pady=(0, 6))
+        nbtn(eng_card, "⚙ Cấu hình GPM", self.open_settings, CYAN, padx=6, pady=2, font=FONT_S).pack(fill="x", pady=(0, 5))
         self.clean_var = tk.BooleanVar(value=bool(self.settings.get("clean_on_exit", False)))
         tk.Checkbutton(
             eng_card, text="Dọn cache khi thoát", variable=self.clean_var,
@@ -578,20 +614,13 @@ class App(tk.Tk):
         self.yt_logq.put(line)
         self.logq.put(line)
 
-    def _cycle_browser_mode(self):
-        nxt = "orbita" if self.mode_var.get() == "gpm" else "gpm"
-        self.mode_var.set(nxt)
-        self._save_ui_settings()
-        lbl = "GoLogin (Orbita)" if nxt == "orbita" else "GPM API"
-        self.log(f"🔄 Đã chuyển trình duyệt sang: {lbl}")
-
     def _save_ui_settings(self):
         s = config.load()
         try:
             s["threads"] = max(1, int(self.threads_var.get()))
         except ValueError:
             pass
-        s["browser_mode"] = self.mode_var.get()
+        s["browser_mode"] = "gpm"
         config.save(s)
         self.settings = s
 
@@ -858,34 +887,28 @@ class App(tk.Tk):
     def menu_api(self, w):
         self._popup(w, [
             ("⚙ Cấu hình GPM / Hệ thống...", self.open_settings),
-            ("🌐 GoLogin — Token & Profiles...", self.open_gologin),
             ("🍪 Import cookie cho tài khoản đã chọn...", self.import_cookie),
-            ("🔄 Đồng bộ toàn bộ profile (GPM / GoLogin)", self.show_all),
+            ("🔄 Đồng bộ toàn bộ profile từ GPM", self.show_all),
         ])
-
-    def open_gologin(self, _w=None):
-        GoLoginDlg(self)
 
     def open_trash(self, _w=None):
         AccountTrashDlg(self)
 
     def show_help(self, _w=None):
         messagebox.showinfo("Hướng dẫn sử dụng K2D TOOL v2.0", (
-            "1. Chọn trình duyệt ở thẻ cuối Sidebar trái (GPM API / GoLogin Orbita).\n"
-            "2. Vào Cài đặt hệ thống > Test kết nối GPM để kiểm tra.\n"
-            "3. Bấm '+ Add 1 profile', 'Add nhiều' (định dạng | tùy chỉnh) hoặc 'Show all' đồng bộ từ GPM.\n"
-            "4. Chuột phải tài khoản > 7. Đăng nhập tự động (Cookie / Email+Pass / 2FA / Hotmail OTP).\n"
-            "5. Chuột phải để dùng đủ 28 chức năng: Quét chỉ số, Quét VVP, Check BKT, KYC, QG, Doanh thu, "
+            "1. Mở phần mềm GPM Login trên máy, sau đó vào Cài đặt hệ thống > Test kết nối GPM để kiểm tra.\n"
+            "2. Bấm '+ Add 1 profile', 'Add nhiều' (định dạng | tùy chỉnh) hoặc 'Show all' đồng bộ từ GPM.\n"
+            "3. Chuột phải tài khoản > 7. Đăng nhập tự động (Cookie / Email+Pass / 2FA / Hotmail OTP).\n"
+            "4. Chuột phải để dùng đủ 28 chức năng: Quét chỉ số, Quét VVP, Check BKT, KYC, QG, Doanh thu, "
             "PayPal bypass OTP, Auto Appeal, Xuất TXT, Thùng rác Video 30 ngày...\n"
-            "6. Bấm '📁 Thư mục' nạp video -> chuột phải bảng video > 'Chọn kênh upload' để rải video -> "
+            "5. Bấm '📁 Thư mục' nạp video -> chuột phải bảng video > 'Chọn kênh upload' để rải video -> "
             "'Load các video vào hàng chờ' -> bấm '⬆ Bắt đầu Upload' theo dõi split-screen!\n"
-            "7. Mục 'Auto YouTube → TikTok': thêm YouTube API v3 Keys (tự xoay & khóa 24h), bật GPU VGA + "
+            "6. Mục 'Auto YouTube → TikTok': thêm YouTube API v3 Keys (tự xoay & khóa 24h), bật GPU VGA + "
             "Shorts >60s + Telegram Bot, thêm kênh YouTube -> bấm 'BẮT ĐẦU THEO DÕI'."
         ))
 
     def cleanup_browsers(self, _w=None):
         n = LOCAL.stop_all()
-        ng = GOLOGIN.disconnect()
         caches = clean_browser_cache()
         removed = 0
         for f in SCREENSHOT_DIR.glob("*.png"):
@@ -896,7 +919,7 @@ class App(tk.Tk):
                 pass
         messagebox.showinfo(
             "Dọn dẹp trình duyệt",
-            f"Đã đóng {n} Chromium cục bộ, dừng {ng} phiên GoLogin, dọn {caches} thư mục cache và xóa {removed} ảnh lỗi cũ.",
+            f"Đã đóng {n} tiến trình trình duyệt cục bộ, dọn {caches} thư mục cache và xóa {removed} ảnh lỗi cũ.",
         )
 
     def open_settings(self, _w=None):
@@ -950,17 +973,11 @@ class App(tk.Tk):
                 e.config(fg=MUTED)
         self.acc_tree.selection_remove(*self.acc_tree.selection())
         try:
-            mode = self.mode_var.get()
-            if mode == "gpm":
-                n = sync_profiles(self.db)
-                if n:
-                    self.log(f"🔄 Đồng bộ {n} profile từ GPM")
-            elif mode == "orbita":
-                n = sync_gologin_profiles(self.db)
-                if n:
-                    self.log(f"🌐 Đồng bộ {n} profile từ GoLogin")
+            n = sync_profiles(self.db)
+            if n:
+                self.log(f"🔄 Đồng bộ {n} profile từ GPM")
         except Exception as e:  # noqa: BLE001
-            self.log(f"⚠ Không đồng bộ được profile: {e}")
+            self.log(f"⚠ Không đồng bộ được GPM: {e}")
         self.refresh()
 
     # ---------------------------------------------------------- accounts
@@ -989,8 +1006,7 @@ class App(tk.Tk):
                     pid = "local-" + uuid.uuid4().hex[:10]
             project = self.project_var.get() if self.project_var.get() != "Tất cả" else "Dự án mặc định"
             name = d.pop("profile_name")
-            btype = "gologin" if mode == "orbita" else mode
-            self.db.add_account(pid, name, project=project, browser_type=btype, **d)
+            self.db.add_account(pid, name, project=project, browser_type="gpm", **d)
             self.log(f"+ Đã thêm hồ sơ {name}")
         except GPMError as e:
             messagebox.showerror("GPM", str(e))
@@ -1012,8 +1028,8 @@ class App(tk.Tk):
             if new_pid and new_pid != a["profile_id"]:
                 d["profile_id"] = new_pid
             self.db.update_account(ids[0], **d)
-            # Đồng bộ proxy/tên sang GPM nếu là profile GPM (không tự động sửa GoLogin profile)
-            if self.mode_var.get() == "gpm" and (a["browser_type"] or "gpm").lower() == "gpm" and not str(a["profile_id"]).startswith("local-"):
+            # Đồng bộ proxy/tên sang GPM nếu có
+            if not str(a["profile_id"]).startswith("local-"):
                 try:
                     self._gpm().update_profile(a["profile_id"], name=d["profile_name"],
                                                raw_proxy=self._raw_proxy(d["proxy"], d["ptype"]))
@@ -1690,21 +1706,19 @@ class App(tk.Tk):
         config.save(s)
         if self.clean_var.get():
             LOCAL.stop_all()
-            GOLOGIN.disconnect()
             clean_browser_cache()
             for f in SCREENSHOT_DIR.glob("*.png"):
                 try:
                     f.unlink()
                 except OSError:
                     pass
-        else:
-            GOLOGIN.disconnect()
         self.destroy()
 
 
 def main():
     try:
         import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("K2D.Tool.Pro.2.0")
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass

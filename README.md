@@ -1,6 +1,6 @@
 # K2D TOOL v2.0 — Quản lý & Auto Reup TikTok
 
-Công cụ desktop Python quản lý đa tài khoản TikTok (hỗ trợ **GPM API**, **Chromium cục bộ** và **GoLogin (Orbita / Cloud)**), quét chỉ số & check thông tin siêu tốc bằng thuần HTTP Request, đăng video hàng loạt và Auto YouTube → TikTok.
+Công cụ desktop Python quản lý đa tài khoản TikTok với **GPM API**, quét chỉ số & check thông tin siêu tốc bằng thuần HTTP Request, đăng video hàng loạt và Auto YouTube → TikTok.
 
 ## Cài đặt
 1. Cài Python 3.10 trở lên và GPMLogin Global (hoặc GPM Login bản VN).
@@ -25,7 +25,6 @@ Chế độ đăng: `post` (đăng ngay, hoặc hẹn giờ nếu video có lị
 | File | Vai trò |
 |---|---|
 | `app/gpm_client.py` | Client Local API của GPM: list/start/stop profile, lấy cổng CDP. Hỗ trợ v1 (Global) và v3 (VN) |
-| `app/gologin_provider.py` | Provider GoLogin (Official REST API + Local API :36912 / Cloud Browser), lưu token bảo mật bằng Windows DPAPI và khóa phiên đa luồng |
 | `app/tiktok_api.py` | Quét chỉ số kênh, Check Login, VVP, BKT, KYC, Doanh thu/Số dư, PayPal, Quốc gia thuần HTTP Request |
 | `app/tiktok_uploader.py` | Playwright `connect_over_cdp` vào profile GPM: upload file, caption, hashtag, hẹn giờ, đăng, xác nhận kết quả |
 | `app/worker.py` | Chạy đa luồng, xếp vị trí cửa sổ, ghi trạng thái, gửi thông báo Telegram |
@@ -54,11 +53,11 @@ Khi đăng lỗi, ảnh chụp màn hình được lưu ở `data/screenshots/`.
 - Tự động hoá đăng bài có thể vi phạm Điều khoản của TikTok. Hãy giữ tần suất hợp lý và chỉ đăng nội dung bạn có quyền.
 
 ## Tính năng chính K2D TOOL v2.0
-- **Đa trình duyệt điều khiển**: hỗ trợ **GPM API** (Global v1 / VN v3), **Chromium cục bộ** và **GoLogin** (Local Orbita `:36912` hoặc Cloud Browser, token mã hóa Windows DPAPI).
+- **Điều khiển trình duyệt GPM API**: hỗ trợ GPMLogin Global (v1) & GPM VN (v3).
 - **Quét & Check siêu tốc 100% HTTP Request (không mở trình duyệt)**: Thống kê video kênh, Quét chỉ số kênh (`Views 30d`, `Follow`, `Tổng View`, `Video`, `Tym`), Check Login, Quét VVP, Check BKT, Check KYC/VAT, Check Quốc gia (QG), Quét Doanh Thu / Số Dư (`$Earned` / `$Balance`), Check PayPal liên kết và Cập nhật ID kênh.
-- **Menu trên cùng**: `API | Cookie` (cấu hình GPM/Orbita, import cookie, đồng bộ GPM), `Thùng rác` (khôi phục / xóa vĩnh viễn sạch Profile đồng bộ GPM/Chromium), `Hướng dẫn sử dụng`, `Dọn dẹp trình duyệt` (đóng Chromium + dọn cache + xóa ảnh lỗi cũ).
+- **Menu trên cùng**: `API | Cookie` (cấu hình GPM, import cookie, đồng bộ GPM), `Thùng rác` (khôi phục / xóa vĩnh viễn sạch Profile đồng bộ GPM), `Hướng dẫn sử dụng`, `Dọn dẹp trình duyệt`.
 - **Tab Quản lý TikTok Video**:
-  - Thanh công cụ: Dự án (`+ Tạo dự án`, `Lưu dự án`, `Xóa dự án`), trạng thái `Activity API / Upload`, chọn trình duyệt **GPM API / Chromium / Orbita (GoLogin)** + nút `Chuyển trình duyệt`, `Luồng check`, tìm kiếm nhanh, `+ Add 1 profile` (form 2 cột đầy đủ 2FA Get code, kiểm tra hòm thư Hotmail/DongVan/Mail.tm, mail khôi phục, RefreshToken/ClientID, Cookie), `Add nhiều` (trình nhập hàng loạt tùy biến quy tắc `|` & nạp TXT), `Show all`.
+  - Thanh công cụ: Dự án (`+ Tạo dự án`, `Lưu dự án`, `Xóa dự án`), trạng thái `Activity API / Upload`, điều khiển **GPM API**, `Luồng check`, tìm kiếm nhanh, `+ Add 1 profile` (form 2 cột đầy đủ 2FA Get code, kiểm tra hòm thư Hotmail/DongVan/Mail.tm, mail khôi phục, RefreshToken/ClientID, Cookie), `Add nhiều` (trình nhập hàng loạt tùy biến quy tắc `|` & nạp TXT), `Show all`.
   - **Bảng tài khoản 28 cột**: `STT, Avt, Tên hồ sơ, Logged, Proxy, Type, ID Tiktok, Views(30d), T.Follows, T.Views, Tổng Like, T.Video, Email, Thư mục upload, Tình trạng, Cookie, $Earned, $Balance, CS, RPM, QG, KYC, Note, Re.Apply, Privacy, VAT, VVP, Paypal`.
   - **Menu chuột phải 28 mục + Sắp xếp + Copy thông tin**: Thống kê video kênh, Quét chỉ số kênh, Quét tình trạng Logged (Cookie API nhanh + fallback trình duyệt), Quét video vi phạm (VVP), Xóa video trên kênh, Sửa thông tin tài khoản, Đăng nhập tự động (Cookie / Email+Pass / 2FA / Hotmail OTP), Đăng nhập Hotmail tự động lưu session, Mở Chrome Profile, Gửi đơn đăng ký BKT, Check tình trạng BKT (API), Check KYC/VAT, Check quốc gia (QG), Kháng cáo Kênh/Video (Auto Appeal 4 mẫu chuẩn), Rút khỏi Quỹ Kiếm Tiền (Opt-out), Quét Doanh Thu & Số Dư ($Earned/$Balance/RPM), Cài đặt Min Pay, Cài đặt Proxy hàng loạt đồng bộ GPM, Chuyển dự án, Thêm liên kết PayPal (link bypass OTP), Check PayPal liên kết (API), Copy thông tin, Xuất TXT (Live Preview & chip chèn nhanh), Đặt thư mục upload riêng, Load Video Folder riêng, Cập nhật lại ID kênh đồng bộ GPM, Mở Thùng Rác Video TikTok (30 ngày), Xóa tài khoản vào Thùng rác.
   - **Cửa sổ Dữ liệu hồ sơ (3 tab)**: *Công cụ*, *Dạng bảng compact* (4 thẻ Views 30d / Tổng Views / Followers / Likes + cột Run tick chọn + cột Xem mở web), *Kiểm tra vi phạm (Chỉ video lỗi)* (4 thẻ Tổng lỗi / Không nguyên tác / Chất lượng thấp / Đã kháng cáo + Tự động kháng cáo + Đổi riêng tư + Xóa video lỗi + Check shadowban + Thùng rác 30d).

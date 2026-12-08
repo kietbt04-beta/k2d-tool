@@ -15,8 +15,7 @@ from typing import Callable
 
 from . import config, tiktok_api
 from .db import DB
-from .gologin_provider import GOLOGIN, GoLoginError, redact_secret
-from .gpm_client import GPMClient, GPMError, OrbitaClient
+from .gpm_client import GPMClient, GPMError
 from .local_browser import BROWSER_DIR, LOCAL
 from .notifier import send_telegram
 from .tiktok_uploader import ContentModerationBlocked, NotLoggedIn, TikTokSession, UploadJob, parse_posted
@@ -115,16 +114,6 @@ class Runner:
 
     def gpm(self, s: dict) -> GPMClient:
         return GPMClient(s["gpm_base_url"], s["gpm_flavor"])
-
-    def orbita(self, s: dict) -> OrbitaClient:
-        return OrbitaClient(s.get("orbita_base_url", "http://127.0.0.1:36912"), "")
-
-    def gologin(self, s: dict):
-        GOLOGIN.configure(
-            local_url=s.get("orbita_base_url", "http://127.0.0.1:36912"),
-            mode=s.get("gologin_mode", "local"),
-        )
-        return GOLOGIN
 
     # ------------------------------------------------------------- public
     def start(self, task: str, account_ids: list[int], extra: dict | None = None) -> bool:
@@ -231,9 +220,8 @@ class Runner:
             try:
                 fn(acc, s, slot)
             except Exception as e:  # noqa: BLE001
-                msg = redact_secret(str(e))
-                self.log(f"[{acc['profile_name']}] ✗ Lỗi: {msg}")
-                self.db.update_account(acc_id, status=f"Lỗi: {msg[:60]}")
+                self.log(f"[{acc['profile_name']}] ✗ Lỗi: {e}")
+                self.db.update_account(acc_id, status=f"Lỗi: {str(e)[:60]}")
             finally:
                 self._slots.put(slot)
                 if s["close_profile_after"] and fn not in (self._do_open, self._do_link_paypal):
@@ -265,23 +253,14 @@ class Runner:
         if slot > 0:
             time.sleep(min(0.9, slot * 0.15))  # giãn nhẹ tránh đụng cổng CDP khi mở nhiều profile cùng lúc
         pos, size = self._window(slot, s)
-        mode = s.get("browser_mode", "gpm")
-        acc_btype = (acc["browser_type"] or "").lower()
         pid_str = str(acc["profile_id"] or "")
-        if mode == "chromium" or pid_str.startswith("local-"):
+        if pid_str.startswith("local-"):
             self.log(f"[{acc['profile_name']}] Mở Chromium cục bộ...")
             px = acc["proxy"] if "://" in (acc["proxy"] or "") else (f"{acc['ptype']}://{acc['proxy']}" if acc["proxy"] else "")
             res = LOCAL.start(acc["profile_id"], px, pos, size)
             self.set_live(acc["id"], name=acc["profile_name"], username=acc["username"], pid=res.pid,
                           hwnd=res.hwnd, status="Đã mở", video="")
             return LOCAL, res
-        if mode == "orbita" or (acc_btype in ("gologin", "orbita") and s.get("gologin_enabled")):
-            gl = self.gologin(s)
-            self.log(f"[{acc['profile_name']}] Mở GoLogin ({gl.mode.upper()})...")
-            res = gl.launch_profile(acc["profile_id"], task_id=f"{self._current_task or 'task'}:{acc['id']}")
-            self.set_live(acc["id"], name=acc["profile_name"], username=acc["username"], pid=res.pid,
-                          hwnd=res.hwnd, status="Đã mở", video="")
-            return gl, res
         gpm = self.gpm(s)
         self.log(f"[{acc['profile_name']}] Mở profile GPM...")
         res = gpm.start(acc["profile_id"], float(s["window_scale"]), pos, size)
@@ -291,9 +270,6 @@ class Runner:
 
     @staticmethod
     def _apply_cookie(ses, acc) -> None:
-        # Không tự động ghi đè cookie của GoLogin profile (giữ nguyên phiên & cookie gốc của profile)
-        if (acc["browser_type"] or "").lower() in ("gologin", "orbita"):
-            return
         if acc["cookie"]:
             ses.import_cookies(acc["cookie"])
 
@@ -802,16 +778,4 @@ def sync_profiles(db: DB) -> int:
     return len(profiles)
 
 
-def sync_gologin_profiles(db: DB, search: str = "") -> int:
-    s = config.load()
-    GOLOGIN.configure(
-        local_url=s.get("orbita_base_url", "http://127.0.0.1:36912"),
-        mode=s.get("gologin_mode", "local"),
-    )
-    profiles = GOLOGIN.get_profiles(search=search)
-    for p in profiles:
-        db.upsert_profile(p.id, p.name, p.proxy_summary, browser_type="gologin")
-    return len(profiles)
-
-
-__all__ = ["Runner", "sync_profiles", "sync_gologin_profiles", "GPMError", "GoLoginError"]
+__all__ = ["Runner", "sync_profiles", "GPMError"]
