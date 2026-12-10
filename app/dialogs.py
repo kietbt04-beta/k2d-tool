@@ -21,6 +21,28 @@ from .ui_theme import (
 )
 
 
+_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+
+
+def _load_k2d_logo(size: int = 36) -> tk.PhotoImage | None:
+    """Tải logo K2D mới (k2d_logo.png / k2d_logo_44.png / k2d_logo_22.png) sắc nét cho hộp thoại."""
+    src = _ASSETS_DIR / "k2d_logo.png"
+    try:
+        from PIL import Image, ImageTk
+        if src.exists():
+            im = Image.open(src).convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+            return ImageTk.PhotoImage(im)
+    except Exception:
+        pass
+    fallback = _ASSETS_DIR / ("k2d_logo_22.png" if size <= 26 else "k2d_logo_44.png")
+    if fallback.exists():
+        try:
+            return tk.PhotoImage(file=str(fallback))
+        except Exception:
+            pass
+    return None
+
+
 # --------------------------------------------------------------- ProfileDlg
 class ProfileDlg(Dlg):
     """'THÊM HỒ SƠ TÀI KHOẢN MỚI' / 'SỬA LẠI HỒ SƠ CỦA BẠN' (bố cục 2 cột K2D TOOL)."""
@@ -34,8 +56,13 @@ class ProfileDlg(Dlg):
         # Header
         hd = tk.Frame(self, bg=BG)
         hd.pack(fill="x", pady=(0, 10))
-        badge = tk.Label(hd, text="◈", bg=CARD, fg=CORAL, font=("Segoe UI", 16, "bold"),
-                         highlightthickness=1, highlightbackground=CORAL, padx=10, pady=4)
+        self._hdr_logo = _load_k2d_logo(36)
+        if self._hdr_logo is not None:
+            badge = tk.Label(hd, image=self._hdr_logo, bg=CARD,
+                             highlightthickness=1, highlightbackground=CORAL, padx=6, pady=4)
+        else:
+            badge = tk.Label(hd, text="K2D", bg=CARD, fg=CORAL, font=("Segoe UI", 12, "bold"),
+                             highlightthickness=1, highlightbackground=CORAL, padx=8, pady=6)
         badge.pack(side="left", padx=(0, 10))
         tf = tk.Frame(hd, bg=BG)
         tf.pack(side="left", fill="x")
@@ -142,9 +169,15 @@ class ProfileDlg(Dlg):
         banner.pack_propagate(False)
         bf = tk.Frame(banner, bg=CARD)
         bf.place(relx=0.5, rely=0.5, anchor="center")
-        tk.Label(bf, text="◈ K2D", bg=CARD, fg=CORAL, font=("Segoe UI", 17, "bold")).pack(side="left")
-        tk.Label(bf, text=" TOOL", bg=CARD, fg=CYAN, font=("Segoe UI", 17, "bold")).pack(side="left")
-        tk.Label(bf, text="  PRO", bg=CARD, fg=MUTED, font=("Segoe UI", 9, "bold")).pack(side="left")
+        self._banner_logo = _load_k2d_logo(36)
+        if self._banner_logo is not None:
+            tk.Label(bf, image=self._banner_logo, bg=CARD).pack(side="left", padx=(0, 8))
+        tk.Label(bf, text="K2D", bg=CARD, fg="#15803d", font=("Segoe UI", 17, "bold")).pack(side="left")
+        tk.Label(bf, text=" TOOL", bg=CARD, fg="#1f2328", font=("Segoe UI", 17, "bold")).pack(side="left")
+        tk.Label(
+            bf, text="PRO", bg="#dcfce7", fg="#15803d", font=("Segoe UI", 8, "bold"),
+            highlightthickness=1, highlightbackground="#2e9e5b", padx=6, pady=1,
+        ).pack(side="left", padx=(8, 0))
 
         # Proxy radios
         pr = tk.Frame(right, bg=BG)
@@ -314,8 +347,11 @@ class BulkAddDlg(Dlg):
     def build(self):
         hdr = tk.Frame(self, bg=BG)
         hdr.pack(fill="x", pady=(0, 8))
-        label(hdr, "◈ K2D", CORAL, ("Segoe UI", 13, "bold")).pack(side="left")
-        label(hdr, " TOOL", CYAN, ("Segoe UI", 13, "bold")).pack(side="left")
+        self._bulk_logo = _load_k2d_logo(22)
+        if self._bulk_logo is not None:
+            tk.Label(hdr, image=self._bulk_logo, bg=BG).pack(side="left", padx=(0, 6))
+        label(hdr, "K2D", "#15803d", ("Segoe UI", 13, "bold")).pack(side="left")
+        label(hdr, " TOOL", "#1f2328", ("Segoe UI", 13, "bold")).pack(side="left")
         label(hdr, "  Trình nhập hàng loạt tài khoản", FG, FONT_B).pack(side="left")
 
         top = tk.Frame(self, bg=BG)

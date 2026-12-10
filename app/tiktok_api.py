@@ -1069,14 +1069,29 @@ def auto_login_tiktok(ses: TikTokSession, acc: dict, log: Callable[[str], None])
     if not login_id or not pwd:
         return {"ok": False, "error": "Chưa có Cookie hợp lệ và thiếu Email/Password để đăng nhập tự động"}
 
-    log(f"  → Mở trang đăng nhập TikTok ({login_id})...")
-    # Xóa cookie chết trước khi login bằng Email/Password để tránh vòng lặp redirect
+    log(f"  → Khởi tạo phiên tự nhiên trên TikTok trước khi đăng nhập ({login_id})...")
+    # Giữ lại cookie thiết bị/tin cậy (ttwid, msToken, s_v_web_id), chỉ dọn cookie phiên đăng nhập chết
     try:
-        p.context.clear_cookies()
+        cur_cks = p.context.cookies(["https://www.tiktok.com"])
+        dead_auth = {"sessionid", "sessionid_ss", "sid_tt", "sid_guard", "uid_tt", "uid_tt_ss", "store-idc", "store-country-code"}
+        kept = [c for c in cur_cks if (c.get("name") or "").lower() not in dead_auth]
+        if len(kept) != len(cur_cks):
+            p.context.clear_cookies()
+            if kept:
+                p.context.add_cookies(kept)
     except Exception:
         pass
+
+    # Bước warm-up trang chủ để TikTok cấp ttwid & msToken hợp lệ (tránh nhảy thẳng /login bị báo "truy cập quá thường xuyên")
+    try:
+        p.goto("https://www.tiktok.com/", wait_until="domcontentloaded", timeout=45000)
+        p.wait_for_timeout(random.randint(2200, 3200))
+    except Exception:
+        pass
+
+    log(f"  → Mở trang đăng nhập TikTok ({login_id})...")
     p.goto("https://www.tiktok.com/login/phone-or-email/email", wait_until="domcontentloaded", timeout=60000)
-    p.wait_for_timeout(2500)
+    p.wait_for_timeout(random.randint(1800, 2600))
 
     # Nếu chuyển thẳng vào trang chủ tức là profile đã đăng nhập sẵn
     if "/login" not in p.url:
@@ -1093,21 +1108,31 @@ def auto_login_tiktok(ses: TikTokSession, acc: dict, log: Callable[[str], None])
             el = p.get_by_text(txt, exact=False).first
             if el.count() and el.is_visible(timeout=1000):
                 el.click()
-                p.wait_for_timeout(1200)
+                p.wait_for_timeout(random.randint(1000, 1600))
         except Exception:
             pass
 
+    def _human_type(inp, value: str) -> None:
+        inp.click(timeout=8000)
+        p.wait_for_timeout(random.randint(180, 360))
+        try:
+            inp.fill("")
+        except Exception:
+            pass
+        for ch in value:
+            inp.type(ch, delay=random.randint(55, 135))
+        p.wait_for_timeout(random.randint(350, 700))
+
     try:
         u_inp = p.locator('input[name="username"], input[placeholder*="Email" i], input[type="text"]').first
-        u_inp.click(timeout=8000)
-        u_inp.fill(login_id)
+        _human_type(u_inp, login_id)
+        p.wait_for_timeout(random.randint(450, 900))
         p_inp = p.locator('input[type="password"]').first
-        p_inp.click(timeout=8000)
-        p_inp.fill(pwd)
-        p.wait_for_timeout(600)
+        _human_type(p_inp, pwd)
+        p.wait_for_timeout(random.randint(750, 1400))
         btn = p.locator('button[type="submit"], button[data-e2e="login-button"]').first
         btn.click(timeout=5000)
-        log("  → Đã điền Email/Password và bấm Đăng nhập...")
+        log("  → Đã gõ Email/Password theo nhịp người thật và bấm Đăng nhập...")
     except Exception as e:
         log(f"  ⚠ Không tự điền được form login: {e}")
 
@@ -1122,15 +1147,36 @@ def auto_login_tiktok(ses: TikTokSession, acc: dict, log: Callable[[str], None])
         except Exception:
             pass
 
-    # Đợi đăng nhập (tự động xử lý 2FA TOTP / OTP Hotmail OAuth2 / Mail.tm, tối đa 120s cho Captcha/OTP thủ công)
+    # Đợi đăng nhập (tự động xử lý 2FA TOTP / OTP Hotmail OAuth2 / Mail.tm, phát hiện lỗi "quá thường xuyên")
     otp_attempts = 0
     totp_tried = False
+    rate_limit_retries = 0
+    rate_limit_logged = False
     deadline = time.time() + 120
     while time.time() < deadline:
         p.wait_for_timeout(2500)
         url = p.url
         if "/login" not in url and "tiktok.com" in url:
             break
+        # Phát hiện cảnh báo rate-limit "Bạn truy cập dịch vụ của chúng tôi quá thường xuyên"
+        try:
+            err_txt = (p.locator("body").inner_text(timeout=1500) or "").lower()
+            if any(k in err_txt for k in ("quá thường xuyên", "too frequently", "maximum number of attempts")):
+                if rate_limit_retries == 0:
+                    rate_limit_retries = 1
+                    log("  ⚠ TikTok báo 'truy cập quá thường xuyên' — tự chờ 15s rồi thử lại 1 lần (nên gắn Proxy riêng cho từng kênh)...")
+                    p.wait_for_timeout(15000)
+                    if "/login" in p.url:
+                        try:
+                            p.locator('button[type="submit"], button[data-e2e="login-button"]').first.click(timeout=3000)
+                        except Exception:
+                            pass
+                    continue
+                if not rate_limit_logged:
+                    rate_limit_logged = True
+                    log("  ⚠ IP hiện tại đang bị TikTok giới hạn đăng nhập tạm thời — hãy đổi Proxy/IP khác, đăng nhập bằng mã QR trên trình duyệt hoặc đợi 15-30 phút.")
+        except Exception:
+            pass
         code_inp = p.locator('input[placeholder*="digit" i], input[placeholder*="code" i], input[placeholder*="mã" i], input[maxlength="6"]')
         if code_inp.count() and code_inp.first.is_visible():
             if acc.get("totp_secret") and not totp_tried:

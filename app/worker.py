@@ -101,6 +101,8 @@ class Runner:
         self._login_fail = 0
         self._login_notes: list[str] = []
         self._apply_bkt_notes: list[str] = []
+        self._same_ip_login_lock = threading.Lock()
+        self._last_same_ip_login = 0.0
         self._stats_lock = threading.Lock()
 
     def log(self, msg: str) -> None:
@@ -666,30 +668,48 @@ class Runner:
             self._record_login_result(acc["profile_name"], False, err)
             return
 
-        cli, res = self._start_profile(acc, s, slot)
-        try:
-            with TikTokSession(res.cdp_url, self.log, s["upload_url"]) as ses:
-                out = tiktok_api.auto_login_tiktok(ses, dict(acc), lambda m: self.log(f"[{acc['profile_name']}] {m}"))
-            if out.get("ok"):
-                fields = {"logged": "Yes", "status": "Sẵn sàng"}
-                if out.get("username"):
-                    fields["username"] = out["username"]
-                if out.get("cookie"):
-                    fields["cookie"] = out["cookie"]
-                if out.get("country"):
-                    fields["country"] = out["country"]
-                self.db.update_account(acc["id"], **fields)
-                msg = f"Đăng nhập tự động thành công (@{fields.get('username', '')})"
-                self.log(f"[{acc['profile_name']}] ✅ {msg}")
-                self._record_login_result(acc["profile_name"], True, msg)
-            else:
-                err = str(out.get("error") or "Đăng nhập thất bại")
-                self.db.update_account(acc["id"], logged="No", status=err[:90])
-                self.log(f"[{acc['profile_name']}] ✗ {err}")
-                self._record_login_result(acc["profile_name"], False, err)
-        finally:
-            if s["close_profile_after"]:
-                cli.stop(acc["profile_id"])
+        def _run_browser_login():
+            cli, res = self._start_profile(acc, s, slot)
+            try:
+                with TikTokSession(res.cdp_url, self.log, s["upload_url"]) as ses:
+                    out = tiktok_api.auto_login_tiktok(ses, dict(acc), lambda m: self.log(f"[{acc['profile_name']}] {m}"))
+                if out.get("ok"):
+                    fields = {"logged": "Yes", "status": "Sẵn sàng"}
+                    if out.get("username"):
+                        fields["username"] = out["username"]
+                    if out.get("cookie"):
+                        fields["cookie"] = out["cookie"]
+                    if out.get("country"):
+                        fields["country"] = out["country"]
+                    self.db.update_account(acc["id"], **fields)
+                    msg = f"Đăng nhập tự động thành công (@{fields.get('username', '')})"
+                    self.log(f"[{acc['profile_name']}] ✅ {msg}")
+                    self._record_login_result(acc["profile_name"], True, msg)
+                else:
+                    err = str(out.get("error") or "Đăng nhập thất bại")
+                    self.db.update_account(acc["id"], logged="No", status=err[:90])
+                    self.log(f"[{acc['profile_name']}] ✗ {err}")
+                    self._record_login_result(acc["profile_name"], False, err)
+            finally:
+                if s["close_profile_after"]:
+                    cli.stop(acc["profile_id"])
+
+        # Nếu nhiều tài khoản không gắn Proxy riêng (chạy chung 1 IP máy / VPN) -> chạy lần lượt & giãn nghỉ 6-9s
+        # để tránh TikTok báo "Bạn truy cập dịch vụ của chúng tôi quá thường xuyên"
+        if not (acc["proxy"] or "").strip():
+            with self._same_ip_login_lock:
+                elapsed = time.time() - self._last_same_ip_login
+                if self._last_same_ip_login > 0 and elapsed < 7.0:
+                    wait_s = 7.0 - elapsed
+                    self.log(f"[{acc['profile_name']}] ⏳ Giãn cách {wait_s:.0f}s cùng IP để tránh TikTok giới hạn đăng nhập...")
+                    if self.stop_event.wait(wait_s):
+                        return
+                try:
+                    _run_browser_login()
+                finally:
+                    self._last_same_ip_login = time.time()
+        else:
+            _run_browser_login()
 
     def _do_hotmail_login(self, acc, s: dict, slot: int) -> None:
         cli, res = self._start_profile(acc, s, slot)
