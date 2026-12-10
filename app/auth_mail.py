@@ -57,12 +57,17 @@ def parse_cookies(cookie_string: str, default_domain: str = ".tiktok.com") -> li
                 items = []
             for c in items:
                 if isinstance(c, dict) and c.get("name") and "value" in c:
+                    raw_exp = c.get("expires") if c.get("expires") is not None else c.get("expirationDate")
+                    try:
+                        exp_val = float(raw_exp) if raw_exp not in (None, "") else float(exp)
+                    except (ValueError, TypeError):
+                        exp_val = float(exp)
                     cookies.append({
                         "name": str(c["name"]),
                         "value": str(c["value"]),
                         "domain": str(c.get("domain") or default_domain),
                         "path": str(c.get("path") or "/"),
-                        "expires": float(c.get("expires") or c.get("expirationDate") or exp),
+                        "expires": exp_val,
                     })
             if cookies:
                 return cookies

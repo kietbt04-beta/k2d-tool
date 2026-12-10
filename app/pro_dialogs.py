@@ -15,7 +15,7 @@ from tkinter import filedialog, messagebox, ttk
 from . import config
 from .proxy_store import ProxyCheckResult, check_proxies_batch
 from .ui_theme import (
-    BG, BLUE, BORDER, CARD, CORAL, CYAN, FG, FONT, FONT_B, FONT_S, GREEN,
+    BG, BLUE, BORDER, CORAL, CYAN, FG, FONT, FONT_B, FONT_S, GREEN,
     INPUT, MUTED, ORANGE, PANEL, RED, VIOLET, YELLOW,
     Dlg, check, entry, gbtn, label, make_tree, nbtn,
 )

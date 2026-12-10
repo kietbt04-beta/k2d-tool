@@ -74,7 +74,7 @@ def precheck_video(path: str) -> str:
 
 class Runner:
     FAST_SCAN_TASKS = frozenset({
-        "check", "stats", "country", "full", "videos",
+        "check", "stats", "country", "full", "videos", "open", "sync_cookie_from_browser",
         "check_bkt", "check_kyc", "scan_revenue", "check_paypal", "update_id",
     })
 
@@ -97,12 +97,16 @@ class Runner:
         self._current_task: str = ""
         self._upload_ok = 0
         self._upload_fail = 0
+        self._login_ok = 0
+        self._login_fail = 0
+        self._login_notes: list[str] = []
+        self._apply_bkt_notes: list[str] = []
         self._stats_lock = threading.Lock()
 
     def log(self, msg: str) -> None:
         line = time.strftime("[%H:%M:%S] ") + msg
         self._log(line)
-        if msg[:1] in "▶✔■⏳✅":
+        if msg[:1] in "▶✔■⏳✅✗⚠":
             self.activity = msg
         try:
             with open(config.LOG_FILE, "a", encoding="utf-8") as f:
@@ -130,6 +134,10 @@ class Runner:
         self._batch_total = max(1, len(account_ids))
         self._upload_ok = 0
         self._upload_fail = 0
+        self._login_ok = 0
+        self._login_fail = 0
+        self._login_notes = []
+        self._apply_bkt_notes = []
         q: queue.Queue[int] = queue.Queue()
         for a in account_ids:
             q.put(a)
@@ -187,16 +195,32 @@ class Runner:
     def _join(self, task: str, ids: list[int] | None = None) -> None:
         for t in self.threads:
             t.join()
+        if task == "open":
+            s_cur = config.load()
+            LOCAL.arrange_windows(
+                cols=int(s_cur.get("browser_grid_cols") or 0),
+                win_w=int(s_cur.get("browser_win_w") or 0),
+                win_h=int(s_cur.get("browser_win_h") or 0),
+            )
         n = len(ids or [])
         labels = {
             "country": f"✅ Đã quét xong Quốc Gia (QG) ({n} tài khoản)",
             "check_bkt": f"✅ Đã quét xong Kiếm Tiền Beta ({n} tài khoản)",
+            "apply_bkt": f"✅ Đã xử lý Gửi đơn BKT ({n} tài khoản)",
             "check_kyc": f"✅ Đã quét xong KYC ({n} tài khoản)",
             "check_paypal": f"✅ Đã quét xong Tài khoản PayPal ({n} tài khoản)",
             "scan_revenue": f"✅ Đã quét xong Doanh Thu / Số Dư ({n} tài khoản)",
             "full": f"✅ Đã quét xong Chỉ số kênh ({n} tài khoản)",
             "check": f"✅ Đã check Login ({n} tài khoản)",
-            "auto_login": f"✅ Hoàn tất Đăng nhập tự động ({n} tài khoản)",
+            "auto_login": (
+                f"✅ Đăng nhập tự động thành công ({self._login_ok}/{n} tài khoản)"
+                if self._login_fail == 0 and self._login_ok > 0
+                else (
+                    f"✗ Đăng nhập tự động thất bại ({self._login_fail}/{n} tài khoản)"
+                    if self._login_ok == 0
+                    else f"⚠ Đăng nhập tự động: OK {self._login_ok} · Lỗi {self._login_fail}"
+                )
+            ),
             "bulk_edit_profile": f"✅ Hoàn tất Đổi thông tin hồ sơ ({n} tài khoản)",
             "bulk_account_privacy": f"✅ Hoàn tất Đổi chế độ Riêng tư tài khoản ({n} tài khoản)",
             "bulk_video_privacy": f"✅ Hoàn tất Đổi Quyền riêng tư video hàng loạt ({n} tài khoản)",
@@ -205,6 +229,24 @@ class Runner:
         }
         self.log(labels.get(task, f"✔ Hoàn tất tác vụ '{task}' ({n} tài khoản)"))
         self.on_change()
+        if task == "auto_login" and self._login_fail > 0 and self.on_notice and self._login_notes:
+            try:
+                notes = list(self._login_notes)
+                body = "\n".join(notes[:20])
+                if len(notes) > 20:
+                    body += f"\n... và {len(notes) - 20} tài khoản khác (xem thêm trong Log)."
+                self.on_notice("Đăng nhập tự động", body)
+            except Exception:
+                pass
+        if task == "apply_bkt" and self.on_notice and self._apply_bkt_notes:
+            try:
+                notes = list(self._apply_bkt_notes)
+                body = "\n".join(notes[:20])
+                if len(notes) > 20:
+                    body += f"\n... và {len(notes) - 20} tài khoản khác (xem thêm trong Log)."
+                self.on_notice("Đăng ký Bật Kiếm Tiền", body)
+            except Exception:
+                pass
         if task == "upload" and self.on_upload_done and (self._upload_ok or self._upload_fail):
             try:
                 self.on_upload_done(self._upload_ok, self._upload_fail)
@@ -590,7 +632,40 @@ class Runner:
             self.log(f"[{acc['profile_name']}] [HTTP] ✗ Không đọc được chỉ số kênh (kiểm tra ID TikTok / Cookie / Proxy)")
 
     # ------------------------------------------------ K2D TOOL v2.0 tasks
+    def _record_login_result(self, profile_name: str, ok: bool, msg: str) -> None:
+        with self._stats_lock:
+            if ok:
+                self._login_ok += 1
+            else:
+                self._login_fail += 1
+            self._login_notes.append(f"• {profile_name}: {msg}")
+
     def _do_auto_login(self, acc, s: dict, slot: int) -> None:
+        # Bước 1: Kiểm tra nhanh cookie hiện có bằng HTTP (~0.5s) — nếu đã đăng nhập rồi thì không cần mở trình duyệt
+        if acc["cookie"]:
+            chk = tiktok_api.api_check_login(dict(acc))
+            if chk and chk.get("logged"):
+                fields = {"logged": "Yes", "status": "Sẵn sàng"}
+                if chk.get("username"):
+                    fields["username"] = chk["username"]
+                if chk.get("country"):
+                    fields["country"] = chk["country"]
+                self.db.update_account(acc["id"], **fields)
+                msg = f"Đã đăng nhập sẵn qua Cookie (@{fields.get('username', acc['username'])})"
+                self.log(f"[{acc['profile_name']}] [HTTP] ✅ {msg}")
+                self._record_login_result(acc["profile_name"], True, msg)
+                return
+
+        # Bước 2: Nếu cookie chết/trống và thiếu Email/Password -> báo lỗi ngay, không mở trình duyệt vô ích
+        login_id = (acc["email"] or acc["username"] or "").strip()
+        pwd = (acc["password"] or "").strip()
+        if not login_id or not pwd:
+            err = "Chưa có Cookie hợp lệ & thiếu Email/Mật khẩu (hãy bấm 'Mở Trình Duyệt' đăng nhập tay hoặc nhập Mật khẩu trong Sửa hồ sơ)"
+            self.db.update_account(acc["id"], logged="No", status="Thiếu Email/Mật khẩu")
+            self.log(f"[{acc['profile_name']}] ✗ {err}")
+            self._record_login_result(acc["profile_name"], False, err)
+            return
+
         cli, res = self._start_profile(acc, s, slot)
         try:
             with TikTokSession(res.cdp_url, self.log, s["upload_url"]) as ses:
@@ -604,10 +679,14 @@ class Runner:
                 if out.get("country"):
                     fields["country"] = out["country"]
                 self.db.update_account(acc["id"], **fields)
-                self.log(f"[{acc['profile_name']}] ✅ Đăng nhập tự động thành công (@{fields.get('username', '')})")
+                msg = f"Đăng nhập tự động thành công (@{fields.get('username', '')})"
+                self.log(f"[{acc['profile_name']}] ✅ {msg}")
+                self._record_login_result(acc["profile_name"], True, msg)
             else:
-                self.db.update_account(acc["id"], logged="No", status="Chưa login")
-                self.log(f"[{acc['profile_name']}] ✗ {out.get('error', 'Đăng nhập thất bại')}")
+                err = str(out.get("error") or "Đăng nhập thất bại")
+                self.db.update_account(acc["id"], logged="No", status=err[:90])
+                self.log(f"[{acc['profile_name']}] ✗ {err}")
+                self._record_login_result(acc["profile_name"], False, err)
         finally:
             if s["close_profile_after"]:
                 cli.stop(acc["profile_id"])
@@ -636,7 +715,48 @@ class Runner:
         else:
             self.log(f"[{acc['profile_name']}] [HTTP] ✗ Không đọc được BKT (cookie hết hạn hoặc lỗi proxy)")
 
+    def _record_bkt_note(self, profile_name: str, msg: str) -> None:
+        with self._stats_lock:
+            self._apply_bkt_notes.append(f"• {profile_name}: {msg}")
+
     def _do_apply_bkt(self, acc, s: dict, slot: int) -> None:
+        """Gửi đơn đăng ký BKT: kiểm tra nhanh điều kiện bằng HTTP (~0.5s) trước,
+        chỉ mở trình duyệt khi tài khoản thực sự đã đăng nhập và Đủ ĐK BKT (tránh mở thừa gây lag)."""
+        if not acc["cookie"]:
+            msg = "Chưa có cookie — hãy đăng nhập tài khoản trước khi gửi đơn BKT"
+            self.db.update_account(acc["id"], logged="No", status="Chưa đăng nhập")
+            self.log(f"[{acc['profile_name']}] [HTTP] ✗ {msg}")
+            self._record_bkt_note(acc["profile_name"], msg)
+            return
+
+        fast = tiktok_api.api_check_monetization(dict(acc))
+        if fast is None:
+            chk = tiktok_api.api_check_login(dict(acc))
+            if chk and not chk.get("logged"):
+                msg = "Chưa đăng nhập TikTok (cookie hết hạn)"
+                self.db.update_account(acc["id"], logged="No", status="Chưa đăng nhập")
+                self.log(f"[{acc['profile_name']}] [HTTP] ✗ {msg}")
+                self._record_bkt_note(acc["profile_name"], msg)
+                return
+        else:
+            st = fast["status"]
+            if st == "Bật Kiếm Tiền":
+                msg = "Tài khoản đã Bật Kiếm Tiền sẵn"
+                self.db.update_account(acc["id"], status=st, cs="Yes", earned=fast["earned"], rpm=fast["rpm"])
+                self.log(f"[{acc['profile_name']}] [HTTP] ⚡ Gửi đơn BKT: {msg}")
+                self._record_bkt_note(acc["profile_name"], msg)
+                return
+            if st.startswith("Tắt KT") or st == "Chưa đủ ĐK BKT":
+                self.db.update_account(acc["id"], status=st, cs="No")
+                msg = (
+                    "Tài khoản chưa đủ điều kiện BKT (cần >=10,000 Follow & >=100,000 Views 30 ngày)"
+                    if st == "Chưa đủ ĐK BKT"
+                    else f"Tài khoản đang ở trạng thái '{st}', không thể gửi đơn BKT"
+                )
+                self.log(f"[{acc['profile_name']}] [HTTP] ⚡ Gửi đơn BKT: {msg}")
+                self._record_bkt_note(acc["profile_name"], msg)
+                return
+
         cli, res = self._start_profile(acc, s, slot)
         try:
             with TikTokSession(res.cdp_url, self.log, s["upload_url"]) as ses:
@@ -644,8 +764,7 @@ class Runner:
                 out = tiktok_api.apply_monetization(ses, acc["followers"], acc["views_30d"])
             self.db.update_account(acc["id"], status=out["status"], cs="Pending" if out["status"] == "Đợi duyệt" else acc["cs"])
             self.log(f"[{acc['profile_name']}] ⚡ Gửi đơn BKT: {out['message']}")
-            if not out["eligible"] and self.on_notice:
-                self.on_notice("Đăng ký Bật Kiếm Tiền", f"[{acc['profile_name']}]\n{out['message']}")
+            self._record_bkt_note(acc["profile_name"], out["message"])
         finally:
             if s["close_profile_after"]:
                 cli.stop(acc["profile_id"])
@@ -702,12 +821,30 @@ class Runner:
 
     def _do_link_paypal(self, acc, s: dict, slot: int) -> None:
         """Mở thẳng link Payout Setup (không đóng profile để người dùng nhập PayPal không cần OTP)."""
-        _cli, res = self._start_profile(acc, s, slot)
-        with TikTokSession(res.cdp_url, self.log, s["upload_url"]) as ses:
+        mode = (s.get("browser_mode") or "camoufox").lower()
+        if mode == "camoufox":
+            CAMOUFOX.open_manual(
+                str(acc["profile_id"]),
+                proxy=acc["proxy"] or "",
+                ptype=acc["ptype"] or "http",
+                cookie=acc["cookie"] or "",
+                geoip=bool(s.get("camoufox_geoip", True)),
+                humanize=bool(s.get("camoufox_humanize", True)),
+                start_url=tiktok_api.PAYPAL_ONBOARD_URL,
+                on_cookie_sync=lambda ck, a=acc: self._save_synced_cookie(a, ck),
+                on_close=lambda a_id=acc["id"]: (
+                    self.db.update_account(a_id, status="Sẵn sàng"),
+                    self.on_change(),
+                ),
+                log=self.log,
+            )
+            self.db.update_account(acc["id"], status="Đang liên kết PayPal")
+            self.log(f"[{acc['profile_name']}] 💳 Đã mở Payout Setup trên Camoufox — hãy bấm Add để liên kết PayPal")
+            return
+        _cli, res = self._start_profile(acc, s, slot, start_url=tiktok_api.PAYPAL_ONBOARD_URL, manual=True)
+        with TikTokSession(res.cdp_url, self.log, s["upload_url"], reuse_page=True) as ses:
             self._apply_cookie(ses, acc)
             tiktok_api.open_paypal_link(ses)
-            # Giữ tab đang mở trên trình duyệt bằng cách không gọi page.close()
-            ses.page = None
         self.db.update_account(acc["id"], status="Đang liên kết PayPal")
         self.log(f"[{acc['profile_name']}] 💳 Đã mở trang Payout Setup (bypass OTP) — hãy bấm Add để liên kết PayPal")
 
@@ -994,7 +1131,7 @@ class Runner:
                 done, total = tiktok_api.bulk_update_videos_privacy(
                     ses, dict(acc), target_privacy=target_priv,
                     max_views=max_views, only_flagged=only_flagged,
-                    stop=self.stop_event, log=self.log,
+                    stop=self.stop_event.is_set, log=self.log,
                 )
             self.db.update_account(acc["id"], status=f"Đổi {done}/{total} video")
             self.log(f"[{name}] ✅ Đã đổi quyền riêng tư {done}/{total} video -> {target_priv}")

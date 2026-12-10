@@ -1045,6 +1045,7 @@ class ProfileDataWindow(tk.Toplevel):
         self.c_checked: set[str] = set()
         self.v_checked: set[str] = set()
         self._scanning_mode = ""  # "compact" | "vvp" | ""
+        self._last_reload_sig = None
         self._prev_on_videos_done = app.runner.on_videos_done
         app.runner.on_videos_done = self._on_videos_done
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -1252,6 +1253,8 @@ class ProfileDataWindow(tk.Toplevel):
             self.cards[key][1].config(text=f"Last update: {upd}")
 
         rows = self._rows()
+        self._last_reload_sig = (a["videos_at"], a["stats_at"], a["views_30d"], a["views_total"], len(rows), self.sort_col, self.sort_rev, self.gom.get())
+        prev_sels = {tr: list(tr.selection()) for tr in (self.tree, self.ctree, self.vtree)}
         for tr in (self.tree, self.ctree, self.vtree):
             tr.delete(*tr.get_children())
         for n, v in enumerate(rows, 1):
@@ -1285,6 +1288,10 @@ class ProfileDataWindow(tk.Toplevel):
         self.vcards["appealed"].config(text=str(appealed))
         if not self._scanning_mode:
             self.vvp_summary.config(text=f"Quét xong {len(rows)} video! Phát hiện {len(bad)} video dính lỗi.")
+        for tr, prev in prev_sels.items():
+            keep = [i for i in prev if tr.exists(i)]
+            if keep:
+                tr.selection_set(keep)
         self._update_counts()
 
     def _on_check_click(self, event, tree, checked: set[str]):
@@ -1385,8 +1392,13 @@ class ProfileDataWindow(tk.Toplevel):
 
     def _poll(self):
         if self.winfo_exists():
-            if self.app.dirty or self.app.runner.running:
-                self.reload()
+            if self.app.dirty or self._scanning_mode:
+                a = self.app.db.account(self.acc_id)
+                if a:
+                    cnt = len(self.app.db.channel_videos(self.acc_id))
+                    sig = (a["videos_at"], a["stats_at"], a["views_30d"], a["views_total"], cnt, self.sort_col, self.sort_rev, self.gom.get())
+                    if sig != self._last_reload_sig:
+                        self.reload()
             self.after(2000, self._poll)
 
     def scan(self, mode: str = "compact"):

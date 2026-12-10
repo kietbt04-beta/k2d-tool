@@ -27,7 +27,7 @@ class ProxyCheckResult:
 def format_proxy_url(proxy: str, ptype: str = "http") -> str:
     p = (proxy or "").strip()
     if "://" in p:
-        return p
+        return "socks5h://" + p[len("socks5://"):] if p.lower().startswith("socks5://") else p
     scheme = (ptype or "http").lower()
     if scheme == "socks5":
         scheme = "socks5h"
@@ -109,6 +109,8 @@ def check_proxies_batch(
             futs[fut] = r["id"]
         for fut in as_completed(futs):
             if stop_event and stop_event.is_set():
+                for pending_f in futs:
+                    pending_f.cancel()
                 break
             try:
                 res = fut.result()

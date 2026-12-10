@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from .config import DB_FILE
+from . import config
 
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".m4v", ".mkv", ".avi"}
 
@@ -142,9 +142,15 @@ VIDEO_EXTRA_COLS = (
 
 
 class DB:
-    def __init__(self, path: Path = DB_FILE):
-        self.conn = sqlite3.connect(str(path), check_same_thread=False)
+    def __init__(self, path: Path | None = None):
+        db_path = path if path is not None else config.DB_FILE
+        self.conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=15.0)
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA journal_mode = WAL")
+        self.conn.execute("PRAGMA synchronous = NORMAL")
+        self.conn.execute("PRAGMA temp_store = MEMORY")
+        self.conn.execute("PRAGMA cache_size = -16000")
+        self.conn.execute("PRAGMA busy_timeout = 5000")
         self.conn.execute("PRAGMA foreign_keys = ON")
         self.conn.executescript(SCHEMA)
         self.lock = threading.RLock()
@@ -180,7 +186,21 @@ class DB:
         self.conn.execute("INSERT OR IGNORE INTO projects(name) VALUES('Dự án mặc định')")
         for r in self.conn.execute("SELECT DISTINCT project FROM accounts WHERE project IS NOT NULL AND project != ''"):
             self.conn.execute("INSERT OR IGNORE INTO projects(name) VALUES(?)", (r[0],))
+        # Chỉ mục tăng tốc truy vấn bảng tài khoản, hàng chờ video & video trên kênh
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_videos_acc_st ON videos(account_id, status)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_accounts_del_proj ON accounts(deleted, project)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_cv_acc ON channel_videos(account_id)")
         self.conn.commit()
+        self._acct_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(accounts)")} - {"id"}
+        self._vid_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(videos)")} - {"id"}
+        self._px_cols = {r[1] for r in self.conn.execute("PRAGMA table_info(proxy_store)")} - {"id"}
+
+    @staticmethod
+    def _validate_cols(fields: dict, allowed: set[str], table: str) -> dict:
+        bad = [k for k in fields if k not in allowed]
+        if bad:
+            raise ValueError(f"Tên cột không hợp lệ cho bảng {table}: {bad}")
+        return fields
 
     def _rebuild_videos_table(self, old_cols: set[str]) -> None:
         self.conn.execute("PRAGMA foreign_keys = OFF")
@@ -271,6 +291,7 @@ class DB:
     def update_account(self, acc_id: int, **fields) -> None:
         if not fields:
             return
+        self._validate_cols(fields, self._acct_cols, "accounts")
         if "project" in fields and fields["project"]:
             self.create_project(fields["project"])
         cols = ", ".join(f"{k}=?" for k in fields)
@@ -344,28 +365,47 @@ class DB:
             (account_id, str(path), cap, source, privacy, cover, schedule_at, uid, queued, original_link))
 
     def load_folder(self, acc_id: int | None, folder: str, source: str = "Folder") -> int:
-        """Thêm các video trong thư mục vào bảng video. Nếu acc_id=None thì chưa gán kênh."""
-        added = 0
+        """Thêm các video trong thư mục vào bảng video trong 1 transaction duy nhất (siêu nhanh)."""
+        p_dir = Path(folder or "")
+        if not p_dir.is_dir():
+            return 0
         existing = {
             r[0] for r in (
                 self.q("SELECT path FROM videos WHERE account_id=?", (acc_id,))
                 if acc_id is not None else self.q("SELECT path FROM videos WHERE account_id IS NULL")
             )
         }
-        for f in sorted(Path(folder).iterdir()):
+        batch = []
+        for f in sorted(p_dir.iterdir()):
             if f.suffix.lower() in VIDEO_EXTS and f.is_file() and str(f) not in existing:
-                self.add_video(str(f), account_id=acc_id, caption=f.stem, source=source)
-                added += 1
-        return added
+                batch.append((acc_id, str(f), f.stem, source, "public", "", "", str(uuid.uuid4()), 0, ""))
+        if not batch:
+            return 0
+        with self.lock:
+            self.conn.executemany(
+                """INSERT INTO videos(account_id, path, caption, source, privacy, cover, schedule_at, uid, queued, original_link)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                batch,
+            )
+            self.conn.commit()
+        return len(batch)
 
     def load_files(self, acc_id: int | None, files: list[str], source: str = "Folder") -> int:
-        added = 0
+        batch = []
         for fp in files:
             p = Path(fp)
             if p.is_file():
-                self.add_video(str(p), account_id=acc_id, caption=p.stem, source=source)
-                added += 1
-        return added
+                batch.append((acc_id, str(p), p.stem, source, "public", "", "", str(uuid.uuid4()), 0, ""))
+        if not batch:
+            return 0
+        with self.lock:
+            self.conn.executemany(
+                """INSERT INTO videos(account_id, path, caption, source, privacy, cover, schedule_at, uid, queued, original_link)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                batch,
+            )
+            self.conn.commit()
+        return len(batch)
 
     def videos(self, acc_id: int | None = None, include_unassigned: bool = True) -> list[sqlite3.Row]:
         sql = """SELECT v.*, COALESCE(a.profile_name, '') AS profile_name, COALESCE(a.username, '') AS username
@@ -395,16 +435,23 @@ class DB:
     def update_video(self, vid: int, **fields) -> None:
         if not fields:
             return
+        self._validate_cols(fields, self._vid_cols, "videos")
         cols = ", ".join(f"{k}=?" for k in fields)
         self.x(f"UPDATE videos SET {cols} WHERE id=?", (*fields.values(), vid))
 
     def reset_videos(self, ids: list[int]) -> None:
-        for vid in ids:
-            self.x("UPDATE videos SET status='pending', error='' WHERE id=?", (vid,))
+        if not ids:
+            return
+        with self.lock:
+            self.conn.executemany("UPDATE videos SET status='pending', error='' WHERE id=?", [(vid,) for vid in ids])
+            self.conn.commit()
 
     def delete_videos(self, ids: list[int]) -> None:
-        for vid in ids:
-            self.x("DELETE FROM videos WHERE id=?", (vid,))
+        if not ids:
+            return
+        with self.lock:
+            self.conn.executemany("DELETE FROM videos WHERE id=?", [(vid,) for vid in ids])
+            self.conn.commit()
 
     def mark_uploaded(self, acc_id: int) -> None:
         self.x("UPDATE accounts SET uploaded=uploaded+1, last_upload=? WHERE id=?",
@@ -439,6 +486,7 @@ class DB:
     def update_proxy(self, pid: int, **fields) -> None:
         if not fields:
             return
+        self._validate_cols(fields, self._px_cols, "proxy_store")
         cols = ", ".join(f"{k}=?" for k in fields)
         self.x(f"UPDATE proxy_store SET {cols} WHERE id=?", (*fields.values(), pid))
 

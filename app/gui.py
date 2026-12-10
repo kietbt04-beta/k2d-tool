@@ -31,8 +31,8 @@ from .pro_dialogs import (
     BatchVideoEditDlg, BulkEditProfileDlg, BulkPrivacyDlg, MultiDownloadDlg, ProxyStoreDlg,
 )
 from .ui_theme import (
-    APP_TITLE, BG, BLUE, BORDER, BORDER_HI, CARD, CORAL, CYAN, FG, FONT, FONT_B, FONT_S, GREEN,
-    INPUT, MUTED, ORANGE, PANEL, RED, SIDEBAR, STATUS_COLORS, VERSION, VIOLET, YELLOW,
+    APP_TITLE, BG, BLUE, BORDER, CARD, CORAL, CYAN, FG, FONT, FONT_B, FONT_S, GREEN,
+    INPUT, MUTED, PANEL, RED, SIDEBAR, STATUS_COLORS, VERSION, VIOLET, YELLOW,
     Dlg, FormDlg, TextDlg, check, entry, entry_val, gbtn, label, make_tree, nbtn,
 )
 from .worker import Runner, clean_browser_cache, sync_profiles
@@ -54,7 +54,7 @@ class App(tk.Tk):
         ("posts", "T.Video", 76),
         ("email", "Email", 138),
         ("dir", "Thư mục upload", 132),
-        ("status", "Tình trạng", 112),
+        ("status", "Tình trạng", 230),
         ("cookie", "Cookie", 108),
         ("earned", "$Earned", 80),
         ("balance", "$Balance", 82),
@@ -100,6 +100,7 @@ class App(tk.Tk):
         self._avt_cache: dict[tuple[str, float], tk.PhotoImage] = {}
         self._cached_n_acc: int = 0
         self._last_pump_state: tuple = ()
+        self._closing: bool = False
         self._load_icons()
         self.db = DB()
         self.logq: queue.Queue[str] = queue.Queue()
@@ -109,6 +110,7 @@ class App(tk.Tk):
         self.current_page = 0
         self._dur_cache: dict[str, str] = {}
         self._vid_after_id: str | None = None
+        self._pump_after_id: str | None = None
         self.settings = config.load()
         self.runner = Runner(self.db, self.logq.put, self._mark_dirty)
         self.runner.on_upload_done = lambda ok, fail: self.after(0, lambda: self._on_upload_done(ok, fail))
@@ -123,7 +125,7 @@ class App(tk.Tk):
         self._build()
         self.refresh()
         self.protocol("WM_DELETE_WINDOW", self._close)
-        self.after(300, self._pump)
+        self._pump_after_id = self.after(300, self._pump)
 
     # ------------------------------------------------------------- icons & style
     def _load_icons(self):
@@ -212,8 +214,15 @@ class App(tk.Tk):
         st.map("TCombobox", fieldbackground=[("readonly", "#e9e6e1")], foreground=[("readonly", "#1a1a1a")])
         st.configure("TSpinbox", fieldbackground="#ffffff", foreground="#1a1a1a", arrowcolor="#333333",
                      bordercolor="#c9cdd4")
-        st.configure("Vertical.TScrollbar", background="#d0d4da", troughcolor="#f5f5f5", bordercolor="#e2e5ea", arrowcolor="#555555")
-        st.configure("Horizontal.TScrollbar", background="#d0d4da", troughcolor="#f5f5f5", bordercolor="#e2e5ea", arrowcolor="#555555")
+        st.configure("Vertical.TScrollbar", background="#94a3b8", troughcolor="#eaedf1", bordercolor="#d4d7dc",
+                     arrowcolor="#334155", width=14)
+        st.configure("Horizontal.TScrollbar", background="#94a3b8", troughcolor="#eaedf1", bordercolor="#d4d7dc",
+                     arrowcolor="#334155", width=14)
+        st.map("Vertical.TScrollbar", background=[("pressed", "#2e9e5b"), ("active", "#64748b")])
+        st.map("Horizontal.TScrollbar", background=[("pressed", "#2e9e5b"), ("active", "#64748b")])
+        st.configure("TPanedwindow", background="#dfe4ea")
+        st.configure("Sash", sashthickness=7, sashrelief="flat", gripcount=5, background="#dfe4ea")
+        st.map("Sash", background=[("active", "#86c88a"), ("pressed", "#2e9e5b")])
         self.option_add("*TCombobox*Listbox.background", "#ffffff")
         self.option_add("*TCombobox*Listbox.foreground", "#1a1a1a")
         self.option_add("*TCombobox*Listbox.selectBackground", "#86c88a")
@@ -302,8 +311,8 @@ class App(tk.Tk):
     def _build_tab1(self):
         t = self.tab1
 
-        # ---- Vertical PanedWindow: Account Table (top) + Video Table (bottom)
-        paned = tk.PanedWindow(t, orient="vertical", bg=BG, sashwidth=6, bd=0, sashrelief="flat")
+        # ---- Vertical ttk.Panedwindow: Account Table (top) + Video Table (bottom) — kéo mượt không vệt bóng!
+        paned = ttk.Panedwindow(t, orient="vertical")
         paned.pack(fill="both", expand=True)
 
         # === Top: Account Area ===
@@ -412,7 +421,7 @@ class App(tk.Tk):
         self.acc_tree.bind("<<TreeviewSelect>>", self._on_acc_select)
         self.acc_tree.bind("<Button-3>", self._acc_menu)
         self.acc_tree.bind("<Double-1>", lambda _e: self.edit_account())
-        paned.add(acc_card, minsize=210, stretch="always")
+        paned.add(acc_card, weight=1)
 
         # === Bottom: Video Table Area ===
         bottom = tk.Frame(paned, bg="#ffffff", highlightthickness=1, highlightbackground=BORDER)
@@ -433,22 +442,25 @@ class App(tk.Tk):
         nbtn(vb, "Lên lịch", self.auto_schedule, VIOLET, padx=8, pady=2).pack(side="right", padx=2)
         nbtn(vb, "Edit Video", self.open_batch_video_edit, BLUE, padx=8, pady=2).pack(side="right", padx=2)
         nbtn(vb, "Tải Video", self.open_multi_download, CYAN, padx=8, pady=2).pack(side="right", padx=2)
-        nbtn(vb, "Máy tính", self.pick_folder, GREEN, padx=8, pady=2).pack(side="right", padx=2)
+        nbtn(vb, "Thư mục", self.pick_folder, GREEN, padx=8, pady=2).pack(side="right", padx=2)
         nbtn(vb, "Dừng", self.stop_all, RED, padx=8, pady=2).pack(side="right", padx=2)
-        gbtn(vb, "▶ Bắt đầu Upload", self.start_upload, c1="#2e9e5b", c2="#25894d", width=132, height=25).pack(side="right", padx=(8, 4))
+        up_btn = nbtn(vb, "▶  Bắt đầu Upload", self.start_upload, "#16a34a", filled=True,
+                      font=("Segoe UI", 9, "bold"), padx=14, pady=2)
+        up_btn.configure(border="#15803d")
+        up_btn.pack(side="right", padx=(8, 4))
 
         vcols = [
             ("stt", "STT", 42),
-            ("title", "Tiêu đề", 310),
+            ("title", "Tiêu đề", 240),
             ("dur", "Duration", 74),
             ("vis", "Hiển thị", 76),
-            ("sched", "Lên lịch", 120),
-            ("acc", "Upload To", 140),
-            ("status", "Tình trạng", 95),
-            ("src", "Source", 82),
-            ("path", "File Path", 250),
-            ("thumb", "Thumbnail Path", 150),
-            ("uid", "ID", 200),
+            ("sched", "Lên lịch", 110),
+            ("acc", "Upload To", 125),
+            ("status", "Tình trạng", 145),
+            ("src", "Source", 78),
+            ("path", "File Path", 215),
+            ("thumb", "Thumbnail Path", 138),
+            ("uid", "ID", 130),
         ]
         def _vid_cell_style(col_key: str, text: str, is_sel: bool):
             if col_key == "vis" and text:
@@ -461,6 +473,7 @@ class App(tk.Tk):
             select_bg="#86c88a", select_fg="#111111",
             cell_bg="#eeeeee", cell_alt_bg="#efefef", grid_color="#cfd4dc",
             cell_color_fn=_vid_cell_style,
+            stretch_to_fit=True,
         )
         self.vid_tree.config(highlightthickness=0)
         self.vid_tree.pack(fill="both", expand=True)
@@ -474,10 +487,10 @@ class App(tk.Tk):
         self.vid_tree.bind("<Delete>", lambda _e: self.delete_videos())
 
         self.empty_lbl = tk.Label(
-            self.vid_tree._body, text="Chưa có video nào trong bảng\nBấm 'Máy tính' hoặc 'Tải Video' để nạp video",
+            self.vid_tree._body, text="Chưa có video nào trong bảng\nBấm 'Thư mục' hoặc 'Tải Video' để nạp video",
             bg="#ffffff", fg=MUTED, font=FONT, justify="center",
         )
-        paned.add(bottom, minsize=200, stretch="always")
+        paned.add(bottom, weight=1)
 
         # Collapsible Log Drawer
         self.log_visible = False
@@ -709,7 +722,8 @@ class App(tk.Tk):
         state_key = (act, yt_on, m, geo, n_acc, s.get("gpm_base_url", ""))
         if state_key != self._last_pump_state:
             self._last_pump_state = state_key
-            self.activity_lbl.config(text=act)
+            act_fg = RED if act.startswith("✗") else (YELLOW if act.startswith("⚠") else GREEN)
+            self.activity_lbl.config(text=act, fg=act_fg)
             self.act_lbl.config(text="Upload:" if "Upload" in act else "Trạng thái:")
             if hasattr(self, "yt_start_btn"):
                 self.yt_start_btn.config(
@@ -737,7 +751,8 @@ class App(tk.Tk):
                 text=f"◈ K2D TOOL  |  Tổng tài khoản: {n_acc}  |  Engine: {eng_txt}  |  v{VERSION}"
             )
         busy = self.runner.running or yt_on or had_log or had_yt
-        self.after(300 if busy else 700, self._pump)
+        if not self._closing and self.winfo_exists():
+            self._pump_after_id = self.after(300 if busy else 700, self._pump)
 
     def _toggle_log(self):
         self.log_visible = not self.log_visible
@@ -933,12 +948,20 @@ class App(tk.Tk):
             batch: list[tuple[str, str, str]] = []
             with ThreadPoolExecutor(max_workers=4) as ex:
                 for res in ex.map(_one, todo):
+                    if self._closing:
+                        return
                     batch.append(res)
                     if len(batch) >= 6:
                         chunk, batch = batch, []
-                        self.after(0, _apply_batch, chunk)
-            if batch:
-                self.after(0, _apply_batch, batch)
+                        try:
+                            self.after(0, _apply_batch, chunk)
+                        except (RuntimeError, tk.TclError):
+                            return
+            if batch and not self._closing:
+                try:
+                    self.after(0, _apply_batch, batch)
+                except (RuntimeError, tk.TclError):
+                    return
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -1052,18 +1075,6 @@ class App(tk.Tk):
         SettingsDlg(self)
         self.settings = config.load()
         self.refresh()
-
-    def arrange_browsers(self):
-        s = config.load()
-        n = LOCAL.arrange_windows(
-            cols=int(s.get("browser_grid_cols") or 0),
-            win_w=int(s.get("browser_win_w") or 0),
-            win_h=int(s.get("browser_win_h") or 0),
-        )
-        if n:
-            self.log(f"📐 Đã xếp gọn {n} cửa sổ Chrome thành lưới không đè lên nhau.")
-        else:
-            messagebox.showinfo("Xếp cửa sổ Chrome", "Chưa có cửa sổ K2D Chrome nào đang mở.")
 
     # ----------------------------------------------------------- projects
     def new_project(self):
@@ -1218,7 +1229,6 @@ class App(tk.Tk):
         # Submenu 2: Hồ sơ & Trình duyệt
         prof_m = _sub(m)
         for item in (
-            ("📐 Xếp gọn cửa sổ Chrome (Không đè nhau)", self.arrange_browsers),
             ("✏ Sửa thông tin tài khoản", self.edit_account),
             ("🔑 Đăng nhập TikTok tự động", lambda: run("auto_login")),
             ("📧 Đăng nhập Hotmail tự động", lambda: run("hotmail_login")),
@@ -1271,7 +1281,7 @@ class App(tk.Tk):
             None,
             ("📈 Quét chỉ số kênh (Avt, Views 30d, Follow, View)", lambda: run("full")),
             ("🔍 Check Login (Yes / No)", lambda: run("check")),
-            ("📊 Quản lý Video & VVP trên kênh", lambda: self.open_profile_data(tab=1)),
+            ("📊 Thống kê video kênh (bảng chi tiết)", lambda: self.open_profile_data(tab=1)),
             None,
             ("💰 TikTok Beta & Kiếm tiền", beta_m),
             ("🔧 Hồ sơ & Trình duyệt", prof_m),
@@ -2033,6 +2043,15 @@ class App(tk.Tk):
             if not messagebox.askyesno("Thoát", "Tool đang chạy tác vụ. Dừng và thoát?"):
                 return
             self.stop_all()
+        self._closing = True
+        for aid_attr in ("_pump_after_id", "_vid_after_id"):
+            tid = getattr(self, aid_attr, None)
+            if tid:
+                try:
+                    self.after_cancel(tid)
+                except Exception:
+                    pass
+                setattr(self, aid_attr, None)
         s = config.load()
         s["clean_on_exit"] = self.clean_var.get()
         config.save(s)

@@ -130,28 +130,13 @@ def compute_grid_slots(
             slots.append((wx + col * w, wy + row * h, w, h))
         return slots
 
-    # Chế độ tự động chia đều khít màn hình (0% đè nhau)
+    # Chế độ tự động nhỏ gọn: chiều cao = 1/2 màn hình, xếp lần lượt từ trái qua phải (0% đè nhau)
     if cols > 0:
         c = max(1, int(cols))
-        r = max(1, min(3, (n + c - 1) // c))
-    elif n == 1:
-        w = min(900, int(ww * 0.60))
-        h = min(680, int(wh * 0.84))
-        return [(wx + 24, wy + 20, w, h)]
-    elif n == 2:
-        c, r = 2, 1
-    elif n == 3:
-        c, r = 3, 1
-    elif n == 4:
-        c, r = 2, 2
-    elif n <= 6:
-        c, r = 3, 2
-    elif n <= 8:
-        c, r = 4, 2
-    elif n <= 9:
-        c, r = 3, 3
     else:
-        c, r = 4, 3
+        max_fit = max(1, ww // 500)  # Chrome Windows rộng tối thiểu ~500px để không bị đè nhau
+        c = min(3, max_fit) if n <= 6 else min(4, max_fit)
+    r = 2 if n <= c * 2 else 3
 
     cell_w = ww // c
     cell_h = wh // r

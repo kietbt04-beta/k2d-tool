@@ -231,13 +231,34 @@ def write_xlsx(path: str | Path, headers: list[str], rows: list[list[object]], s
     return out
 
 
+_MAX_XLSX_XML_BYTES = 25 * 1024 * 1024  # 25 MB limit chống zip-bomb
+
+
+def _safe_xml_from_zip(zf: zipfile.ZipFile, member: str) -> ET.Element:
+    info = zf.getinfo(member)
+    if info.file_size > _MAX_XLSX_XML_BYTES:
+        raise ValueError(f"File XML trong Excel quá lớn ({info.file_size} bytes)")
+    raw = zf.read(member)
+    head = raw[:2048].upper()
+    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+        raise ValueError("File XML chứa thực thể DOCTYPE/ENTITY không an toàn")
+    return ET.fromstring(raw)
+
+
 def read_xlsx(path: str | Path) -> list[list[str]]:
-    """Đọc toàn bộ dòng của sheet đầu tiên trong file .xlsx thuần Python."""
+    """Đọc toàn bộ dòng của sheet đầu tiên trong file .xlsx thuần Python (an toàn với file hỏng/XML độc hại)."""
     ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
-    with zipfile.ZipFile(path, "r") as zf:
+    try:
+        zf_ctx = zipfile.ZipFile(path, "r")
+    except (zipfile.BadZipFile, OSError) as e:
+        raise ValueError(f"File Excel (.xlsx) không hợp lệ hoặc bị hỏng: {e}") from e
+    with zf_ctx as zf:
         shared: list[str] = []
         if "xl/sharedStrings.xml" in zf.namelist():
-            root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            try:
+                root = _safe_xml_from_zip(zf, "xl/sharedStrings.xml")
+            except ET.ParseError as e:
+                raise ValueError(f"File Excel bị hỏng cấu trúc XML: {e}") from e
             for si in root.findall(f"{ns}si"):
                 parts = [t.text or "" for t in si.iter(f"{ns}t")]
                 shared.append("".join(parts))
@@ -246,7 +267,10 @@ def read_xlsx(path: str | Path) -> list[list[str]]:
         sheet_names = sorted(n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
         if not sheet_names:
             return []
-        sroot = ET.fromstring(zf.read(sheet_names[0]))
+        try:
+            sroot = _safe_xml_from_zip(zf, sheet_names[0])
+        except ET.ParseError as e:
+            raise ValueError(f"Sheet Excel bị hỏng cấu trúc XML: {e}") from e
         rows: list[list[str]] = []
         for row_el in sroot.findall(f".//{ns}sheetData/{ns}row"):
             cells: dict[int, str] = {}
@@ -260,8 +284,11 @@ def read_xlsx(path: str | Path) -> list[list[str]]:
                 if ctype == "s":
                     v_el = c_el.find(f"{ns}v")
                     if v_el is not None and v_el.text:
-                        idx = int(v_el.text)
-                        val = shared[idx] if 0 <= idx < len(shared) else ""
+                        try:
+                            idx = int(v_el.text)
+                            val = shared[idx] if 0 <= idx < len(shared) else ""
+                        except ValueError:
+                            val = ""
                 elif ctype == "inlineStr":
                     val = "".join(t.text or "" for t in c_el.iter(f"{ns}t"))
                 else:

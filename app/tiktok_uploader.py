@@ -127,14 +127,19 @@ def parse_posted(txt: str):
     )
     if m_rel:
         val, unit = int(m_rel.group(1)), m_rel.group(2)
-        if unit.startswith(("m", "phút", "分")):
-            return now - timedelta(minutes=val)
-        if unit.startswith(("h", "giờ", "時間")):
-            return now - timedelta(hours=val)
-        if unit.startswith(("d", "ngày", "日")):
-            return now - timedelta(days=val)
-        if unit.startswith(("w", "tuần", "週")):
-            return now - timedelta(weeks=val)
+        if val > 500_000:
+            return None
+        try:
+            if unit.startswith(("m", "phút", "分")):
+                return now - timedelta(minutes=val)
+            if unit.startswith(("h", "giờ", "時間")):
+                return now - timedelta(hours=val)
+            if unit.startswith(("d", "ngày", "日")):
+                return now - timedelta(days=val)
+            if unit.startswith(("w", "tuần", "週")):
+                return now - timedelta(weeks=val)
+        except (OverflowError, ValueError):
+            return None
     return None
 
 
@@ -180,15 +185,18 @@ class TikTokSession:
             kwargs = CAMOUFOX.pop_prepared(token)
             if not kwargs:
                 raise RuntimeError("Phiên Camoufox đã hết hạn hoặc không hợp lệ")
+            CAMOUFOX.ensure_fast_startup()
             try:
-                self._cf_cm = Camoufox(**kwargs)
-                ctx = self._cf_cm.__enter__()
+                with CAMOUFOX.launch_lock:
+                    self._cf_cm = Camoufox(**kwargs)
+                    ctx = self._cf_cm.__enter__()
             except Exception as first_err:
                 if kwargs.get("geoip"):
                     self.log(f"  ⚠ GeoIP không dò được IP ({str(first_err)[:60]}), mở lại không dùng GeoIP...")
                     kwargs["geoip"] = False
-                    self._cf_cm = Camoufox(**kwargs)
-                    ctx = self._cf_cm.__enter__()
+                    with CAMOUFOX.launch_lock:
+                        self._cf_cm = Camoufox(**kwargs)
+                        ctx = self._cf_cm.__enter__()
                 else:
                     raise
             self.browser = ctx

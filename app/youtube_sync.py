@@ -150,7 +150,8 @@ def _list_new_api_v3(raw_channel: str, limit: int, recent_min: int, s: dict,
             return out[:limit], "API v3"
         except _QuotaExceeded as e:
             _lock_api_key(e.key, 24)
-            log(f"⚠ YouTube API key {e.key[:12]}... hết quota -> tự khóa 24h & xoay sang key tiếp theo!")
+            tail = e.key[-4:] if len(e.key) >= 4 else "****"
+            log(f"⚠ YouTube API key ***{tail} hết quota -> tự khóa 24h & xoay sang key tiếp theo!")
             s = config.load()
 
 
@@ -170,7 +171,8 @@ def list_new(raw_channel: str, limit: int, s: dict, log: Callable[[str], None] =
             if mode:
                 return items, mode
         except Exception as e:  # noqa: BLE001
-            log(f"⚠ API v3 lỗi ({e}), chuyển sang yt-dlp...")
+            safe_err = re.sub(r"([?&]key=)[^&\s'\"\)]+", r"\1[REDACTED]", str(e), flags=re.I)
+            log(f"⚠ API v3 lỗi ({safe_err}), chuyển sang yt-dlp...")
 
     import yt_dlp
     with yt_dlp.YoutubeDL(_yt_dlp_opts(s, extract_flat=True, playlistend=limit)) as ydl:

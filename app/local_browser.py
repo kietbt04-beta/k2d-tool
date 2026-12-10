@@ -215,14 +215,29 @@ def parse_proxy_parts(proxy: str, ptype: str = "http") -> tuple[str, str, int, s
     return None
 
 
-class _HttpAuthProxyRelay:
-    """Proxy relay cục bộ cực nhẹ trên 127.0.0.1: tự động chèn Proxy-Authorization lên proxy HTTP có user:pass."""
+def build_host_resolver_rule(proxy_host: str, via_relay: bool) -> str:
+    """Tạo cờ --host-resolver-rules chặn rò DNS nội địa nhưng vẫn cho phép phân giải chính tên miền proxy."""
+    if via_relay:
+        return "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"
+    safe_host = "".join(ch for ch in (proxy_host or "").strip() if ch.isalnum() or ch in ".-_:[]")
+    if safe_host and safe_host not in ("127.0.0.1", "localhost"):
+        return f"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE {safe_host}"
+    return "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1"
 
-    def __init__(self, up_host: str, up_port: int, user: str, pwd: str):
+
+class _HttpAuthProxyRelay:
+    """Proxy relay cục bộ cực nhẹ trên 127.0.0.1 cho K2D Chrome:
+    - Hỗ trợ Proxy HTTP/HTTPS có user:pass (tự chèn Proxy-Authorization, không hỏi mật khẩu).
+    - Hỗ trợ Proxy SOCKS5/SOCKS4 có hoặc không có user:pass (qua pysocks + rdns=True, KHÔNG rò DNS!)."""
+
+    def __init__(self, up_host: str, up_port: int, user: str, pwd: str, scheme: str = "http"):
         self.up_host = up_host
         self.up_port = up_port
-        token = base64.b64encode(f"{user}:{pwd}".encode("utf-8")).decode("ascii")
-        self.auth_header = f"Proxy-Authorization: Basic {token}\r\n".encode("ascii")
+        self.user = user or ""
+        self.pwd = pwd or ""
+        self.scheme = (scheme or "http").lower()
+        token = base64.b64encode(f"{self.user}:{self.pwd}".encode("utf-8")).decode("ascii")
+        self.auth_header = f"Proxy-Authorization: Basic {token}\r\n".encode("ascii") if self.user else b""
         self.srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.srv.bind(("127.0.0.1", 0))
@@ -247,6 +262,22 @@ class _HttpAuthProxyRelay:
             except OSError:
                 break
 
+    def _open_socks_upstream(self, target_host: str, target_port: int) -> socket.socket:
+        import socks  # pysocks (cài sẵn cùng camoufox/requests)
+        stype = socks.SOCKS4 if self.scheme.startswith("socks4") else socks.SOCKS5
+        s = socks.socksocket()
+        s.set_proxy(
+            stype,
+            self.up_host,
+            self.up_port,
+            rdns=True,
+            username=self.user or None,
+            password=self.pwd or None,
+        )
+        s.settimeout(15)
+        s.connect((target_host, target_port))
+        return s
+
     def _handle(self, client: socket.socket):
         upstream = None
         try:
@@ -263,13 +294,48 @@ class _HttpAuthProxyRelay:
             head = buf[:head_end]
             rest = buf[head_end + 4:]
             first_nl = head.find(b"\r\n")
-            if first_nl < 0:
-                new_head = head + b"\r\n" + self.auth_header[:-2]
-            else:
-                new_head = head[:first_nl + 2] + self.auth_header + head[first_nl + 2:]
+            req_line = (head[:first_nl] if first_nl >= 0 else head).decode("latin1", errors="ignore")
 
-            upstream = socket.create_connection((self.up_host, self.up_port), timeout=15)
-            upstream.sendall(new_head + b"\r\n\r\n" + rest)
+            if self.scheme.startswith("socks"):
+                # Chrome gửi HTTP CONNECT host:port hoặc GET http://host/path -> tunnel qua SOCKS5/SOCKS4
+                parts = req_line.split()
+                if len(parts) < 2:
+                    return
+                method, target = parts[0].upper(), parts[1]
+                if method == "CONNECT":
+                    if ":" in target:
+                        thost, tport_s = target.rsplit(":", 1)
+                        tport = int(tport_s) if tport_s.isdigit() else 443
+                    else:
+                        thost, tport = target, 443
+                    upstream = self._open_socks_upstream(thost.strip("[]"), tport)
+                    client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    if rest:
+                        upstream.sendall(rest)
+                else:
+                    from urllib.parse import urlsplit
+                    u = urlsplit(target)
+                    thost = u.hostname or ""
+                    tport = u.port or (443 if u.scheme == "https" else 80)
+                    if not thost:
+                        return
+                    upstream = self._open_socks_upstream(thost, tport)
+                    rel = u.path or "/"
+                    if u.query:
+                        rel += "?" + u.query
+                    new_req = f"{method} {rel} HTTP/1.1".encode("latin1")
+                    rem_hdr = head[first_nl:] if first_nl >= 0 else b""
+                    upstream.sendall(new_req + rem_hdr + b"\r\n\r\n" + rest)
+            else:
+                if self.auth_header:
+                    if first_nl < 0:
+                        new_head = head + b"\r\n" + self.auth_header[:-2]
+                    else:
+                        new_head = head[:first_nl + 2] + self.auth_header + head[first_nl + 2:]
+                else:
+                    new_head = head
+                upstream = socket.create_connection((self.up_host, self.up_port), timeout=15)
+                upstream.sendall(new_head + b"\r\n\r\n" + rest)
 
             # Chuyển tiếp dữ liệu 2 chiều
             sockets = [client, upstream]
@@ -388,12 +454,16 @@ class LocalBrowser:
         parsed_px = parse_proxy_parts(proxy, ptype)
         if parsed_px:
             scheme, host, pport, user, pwd = parsed_px
-            if user and scheme in ("http", "https"):
-                relay = _HttpAuthProxyRelay(host, pport, user, pwd)
+            # Dùng local relay cho: (1) HTTP/HTTPS có user:pass, (2) mọi SOCKS5/SOCKS4 có user:pass (tránh Chrome lỗi auth)
+            via_relay = bool((user and scheme in ("http", "https")) or (user and scheme.startswith("socks")))
+            if via_relay:
+                relay = _HttpAuthProxyRelay(host, pport, user, pwd, scheme=scheme)
                 self.relays[profile_id] = relay
                 args.append(f"--proxy-server={relay.local_addr}")
             else:
                 args.append(f"--proxy-server={scheme}://{host}:{pport}")
+            # Chặn rò rỉ DNS Việt Nam khi dùng Proxy nước ngoài (vẫn cho phép phân giải host proxy nếu nối trực tiếp)
+            args.append(build_host_resolver_rule(host, via_relay=via_relay))
 
         if window_pos:
             args.append(f"--window-position={window_pos}")

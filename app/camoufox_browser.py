@@ -21,6 +21,64 @@ from .local_browser import parse_proxy_parts
 
 CAMOUFOX_DIR = DATA_DIR / "camoufox_profiles"
 
+_HOST_GPU_LOCK = threading.Lock()
+_HOST_GPU_MEM: dict[str, tuple[str, str] | None] = {}
+_HOST_GPU_INSTALLED = False
+
+
+def install_fast_host_gpu_cache() -> None:
+    """Cache kết quả dò GPU máy chủ của Camoufox xuống đĩa + khóa luồng.
+    Tránh việc Camoufox mở thêm trình duyệt Firefox ẩn mất 15-30s mỗi lần khởi chạy tool
+    hoặc mở trùng nhiều trình duyệt dò GPU cùng lúc khi chạy đa luồng."""
+    global _HOST_GPU_INSTALLED
+    with _HOST_GPU_LOCK:
+        if _HOST_GPU_INSTALLED:
+            return
+        try:
+            from camoufox import host_rendering
+        except Exception:
+            return
+        orig_fn = getattr(host_rendering, "_host_gpu", None)
+        if not callable(orig_fn) or getattr(orig_fn, "_k2d_cached", False):
+            _HOST_GPU_INSTALLED = True
+            return
+
+        cache_file = CAMOUFOX_DIR / "host_gpu_cache.json"
+
+        def _fast_host_gpu(executable_path, headless, env, prefs):
+            key = f"{executable_path}|{int(bool(headless))}|{json.dumps(list(prefs), ensure_ascii=False)}"
+            if key in _HOST_GPU_MEM:
+                return _HOST_GPU_MEM[key]
+            with _HOST_GPU_LOCK:
+                if key in _HOST_GPU_MEM:
+                    return _HOST_GPU_MEM[key]
+                disk: dict = {}
+                if cache_file.exists():
+                    try:
+                        raw = json.loads(cache_file.read_text(encoding="utf-8"))
+                        if isinstance(raw, dict):
+                            disk = raw
+                    except Exception:
+                        disk = {}
+                if key in disk:
+                    val = disk[key]
+                    res = (str(val[0]), str(val[1])) if isinstance(val, list) and len(val) == 2 else None
+                    _HOST_GPU_MEM[key] = res
+                    return res
+                res = orig_fn(executable_path, headless, env, prefs)
+                _HOST_GPU_MEM[key] = res
+                try:
+                    cache_file.parent.mkdir(parents=True, exist_ok=True)
+                    disk[key] = [res[0], res[1]] if res else None
+                    cache_file.write_text(json.dumps(disk, ensure_ascii=False, indent=2), encoding="utf-8")
+                except OSError:
+                    pass
+                return res
+
+        _fast_host_gpu._k2d_cached = True  # type: ignore[attr-defined]
+        host_rendering._host_gpu = _fast_host_gpu
+        _HOST_GPU_INSTALLED = True
+
 
 def is_camoufox_ready() -> tuple[bool, str]:
     """Kiểm tra gói camoufox và nhân Firefox C++ đã cài đặt sẵn sàng chưa."""
@@ -211,8 +269,12 @@ class CamoufoxManager:
 
     def __init__(self):
         self._lock = threading.Lock()
+        self.launch_lock = threading.Lock()
         self._sessions: dict[str, _ManualSession] = {}
         self._prepared: dict[str, dict] = {}
+
+    def ensure_fast_startup(self) -> None:
+        install_fast_host_gpu_cache()
 
     def prepare(
         self,
@@ -288,6 +350,7 @@ class CamoufoxManager:
         geoip: bool = True,
         humanize: bool = True,
         window_size: str | None = None,
+        start_url: str = "",
         on_cookie_sync: Callable[[str], None] | None = None,
         on_close: Callable[[], None] | None = None,
         log: Callable[[str], None] = lambda _m: None,
@@ -303,6 +366,7 @@ class CamoufoxManager:
 
         def _run():
             from camoufox.sync_api import Camoufox
+            self.ensure_fast_startup()
             kwargs = build_camoufox_kwargs(
                 profile_id, proxy=proxy, ptype=ptype, geoip=geoip,
                 humanize=humanize, window_size=window_size, headless=False,
@@ -311,20 +375,22 @@ class CamoufoxManager:
             ctx = None
             try:
                 try:
-                    cm = Camoufox(**kwargs)
-                    ctx = cm.__enter__()
+                    with self.launch_lock:
+                        cm = Camoufox(**kwargs)
+                        ctx = cm.__enter__()
                 except Exception as first_err:
                     if kwargs.get("geoip"):
                         log(f"[{profile_id[:12]}] ⚠ GeoIP không dò được IP ({str(first_err)[:60]}), mở lại không dùng GeoIP...")
                         kwargs["geoip"] = False
-                        cm = Camoufox(**kwargs)
-                        ctx = cm.__enter__()
+                        with self.launch_lock:
+                            cm = Camoufox(**kwargs)
+                            ctx = cm.__enter__()
                     else:
                         raise
                 if cookie:
                     _import_ctx_cookies(ctx, cookie)
                 page = ctx.pages[0] if ctx.pages else ctx.new_page()
-                url = "https://www.tiktok.com/" if cookie else "https://www.tiktok.com/login"
+                url = start_url or ("https://www.tiktok.com/" if cookie else "https://www.tiktok.com/login")
                 try:
                     page.goto(url, wait_until="domcontentloaded", timeout=40000)
                 except Exception:
@@ -332,6 +398,7 @@ class CamoufoxManager:
                 ms.ready_ev.set()
 
                 last_ck = ""
+                last_poll = 0.0
                 while not ms.stop_ev.is_set():
                     try:
                         # Xử lý yêu cầu hút cookie từ UI/Worker trên đúng thread này
@@ -344,11 +411,14 @@ class CamoufoxManager:
                                 rep.put(ck_now)
                         if not ctx.pages:
                             break
-                        # Giữ event loop Playwright sống mượt + đọc cookie định kỳ
-                        ctx.pages[0].wait_for_timeout(350)
-                        ck_poll = _export_ctx_cookies(ctx)
-                        if ck_poll:
-                            last_ck = ck_poll
+                        # Giữ event loop Playwright sống mượt; chỉ đồng bộ cookie nền mỗi 3.5s để giảm tải CPU/IPC
+                        ctx.pages[0].wait_for_timeout(300)
+                        now = time.monotonic()
+                        if now - last_poll >= 3.5:
+                            last_poll = now
+                            ck_poll = _export_ctx_cookies(ctx)
+                            if ck_poll:
+                                last_ck = ck_poll
                     except Exception:
                         break
                 if last_ck and on_cookie_sync:

@@ -36,7 +36,7 @@ def _proxy_dict(proxy: str, ptype: str = "http") -> dict | None:
     if not px:
         return None
     if "://" in px:
-        url = px
+        url = "socks5h://" + px[len("socks5://"):] if px.lower().startswith("socks5://") else px
     else:
         parts = px.split(":")
         scheme = "socks5h" if (ptype or "").lower().startswith("socks") else "http"
@@ -394,11 +394,22 @@ def _parse_studio_manage_item(it: dict, username: str = "") -> dict | None:
                 103: "Đã lên lịch",
                 104: "Vi phạm / Bị gỡ",
                 105: "Bị hạn chế (Không đủ điều kiện FYP)",
-                106: "Bị tắt tiếng",
+                106: "Bị tắt tiếng (Bản quyền âm thanh)",
+                107: "Đang kháng cáo",
+                108: "Bị ẩn / Xóa do vi phạm",
             }
             viol = st_labels.get(int(st_code), f"Hạn chế / Lỗi (Code {st_code})")
             if not pcode and int(st_code) not in (101, 103):
                 pcode = f"ST-{st_code}"
+    if not viol and isinstance(it.get("permissions"), dict):
+        # Kiểm tra thông báo khóa quyền từ TikTok Studio (bản quyền / vi phạm / bị hạn chế)
+        for perm in it["permissions"].values():
+            if isinstance(perm, dict) and perm.get("reason"):
+                rsn = str(perm["reason"])
+                low_r = rsn.lower()
+                if any(k in low_r for k in ("violat", "remov", "restrict", "copyright", "mute", "ban", "ineligible")):
+                    viol = rsn[:120]
+                    break
 
     url = f"https://www.tiktok.com/@{username}/video/{vid}" if username else f"https://www.tiktok.com/video/{vid}"
     return {
@@ -726,9 +737,13 @@ def api_check_monetization(acc: dict) -> dict | None:
     got_any = False
 
     def _is_crp(p: dict) -> bool:
+        if p.get("m10n_project") == 9:
+            return True
         blob = f"{p.get('name', '')} {p.get('m10n_project', '')} {p.get('program_url', '')} {p.get('apply_url', '')}".lower()
-        return any(k in blob for k in ("creator rewards", "creativity program", "creator fund", "creator_rewards", "crp"))
+        return any(k in blob for k in ("creator rewards", "creativity program", "creator fund", "creator_rewards", "creator-incentive", "crp"))
 
+    crp_seen = False
+    any_restricted = False
     try:
         r = s.get("https://www.tiktok.com/tiktok/v1/creator/m10n_center/all_programs", params=params, timeout=API_TIMEOUT)
         if r.ok and r.text.strip().startswith("{"):
@@ -738,27 +753,35 @@ def api_check_monetization(acc: dict) -> dict | None:
                 act = d.get("active_m10n_programs") or []
                 elig = d.get("eligible_to_apply_m10n_programs") or []
                 inelig = d.get("ineligible_to_apply_m10n_programs") or []
+                for p in (*act, *elig, *inelig):
+                    if (p.get("access_restriction_info") or {}).get("is_access_restricted"):
+                        any_restricted = True
                 for p in act:
                     if _is_crp(p):
+                        crp_seen = True
                         restr = (p.get("access_restriction_info") or {}).get("is_access_restricted")
                         if restr:
                             status, cs = "Tắt KT (Hạn chế)", "No"
                         else:
                             status, cs = "Bật Kiếm Tiền", "Yes"
                         break
-                if cs != "Yes" and status == "Bình Thường":
+                if not crp_seen:
                     for p in elig:
                         if _is_crp(p):
-                            status, cs = "Đủ ĐK BKT", "No"
+                            crp_seen = True
+                            restr = (p.get("access_restriction_info") or {}).get("is_access_restricted")
+                            status, cs = ("Tắt KT (Hạn chế)", "No") if restr else ("Đủ ĐK BKT", "No")
                             break
-                if cs != "Yes" and status == "Bình Thường":
+                if not crp_seen:
                     for p in inelig:
                         if _is_crp(p):
+                            crp_seen = True
+                            restr = (p.get("access_restriction_info") or {}).get("is_access_restricted")
                             blob = json.dumps(p).lower()
-                            if any(k in blob for k in ("disqualified", "removed", "security")):
+                            if restr or any(k in blob for k in ("disqualified", "removed", "security", "violation", "suspend")):
                                 status = "Tắt KT (Bảo mật)" if "security" in blob else "Tắt KT (Nguyên tắc)"
                             else:
-                                status = "Bình Thường"
+                                status = "Chưa đủ ĐK BKT"
                             break
     except Exception:
         pass
@@ -775,13 +798,26 @@ def api_check_monetization(acc: dict) -> dict | None:
                 )
                 for p in (d2.get("m10n_active_programs") or []):
                     if _is_crp(p):
-                        status, cs = "Bật Kiếm Tiền", "Yes"
+                        crp_seen = True
+                        restr = (p.get("access_restriction_info") or {}).get("is_access_restricted")
+                        status, cs = ("Tắt KT (Hạn chế)", "No") if restr else ("Bật Kiếm Tiền", "Yes")
                         break
                 if earned > 0 and cs == "No":
                     cs = "Yes"
                     status = "Bật Kiếm Tiền"
     except Exception:
         pass
+
+    # Nếu kênh thuộc nước hỗ trợ Beta (US/GB/FR/DE/JP/KR/BR/MX), đã >=10k follow hoặc đã KYC
+    # nhưng mục Creator Rewards (m10n_project=9) biến mất khỏi all_programs -> cảnh báo Tắt KT / Business!
+    if got_any and not crp_seen and cs == "No":
+        qg = params.get("region", "")
+        crp_countries = {"US", "GB", "UK", "FR", "DE", "JP", "KR", "BR", "MX"}
+        fol = int(acc.get("followers") or 0)
+        if any_restricted:
+            status = "Tắt KT (Hạn chế)"
+        elif qg in crp_countries and (fol >= 10_000 or str(acc.get("kyc") or "") == "Yes"):
+            status = "Tắt KT / Không có CRP"
 
     if not got_any:
         return None
@@ -1916,5 +1952,18 @@ def bulk_update_videos_privacy(
         return 0, len(vids)
 
     log(f"  → Tìm thấy {len(targets)}/{len(vids)} video khớp điều kiện, đang đổi sang '{target_privacy}'...")
-    done = ses.set_video_privacy(targets, target_privacy)
+    # Mở trang TikTok Studio Content 1 lần rồi đổi từng video an toàn
+    try:
+        ses.list_channel_videos(max_rounds=1)
+    except Exception:
+        pass
+    done = 0
+    for vid in targets:
+        if stop and stop():
+            break
+        try:
+            ses.set_video_privacy(vid, target_privacy)
+            done += 1
+        except Exception as e:
+            log(f"  ✗ Lỗi đổi video {vid}: {e}")
     return done, len(targets)
