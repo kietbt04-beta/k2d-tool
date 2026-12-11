@@ -24,16 +24,84 @@ CAMOUFOX_DIR = DATA_DIR / "camoufox_profiles"
 _HOST_GPU_LOCK = threading.Lock()
 _HOST_GPU_MEM: dict[str, tuple[str, str] | None] = {}
 _HOST_GPU_INSTALLED = False
+_IP_CACHE_LOCK = threading.Lock()
+_IP_CACHE: dict[str, tuple[float, str]] = {}  # proxy_key -> (expires_monotonic, ip)
+
+
+def _fast_resolve_geoip(px: dict[str, str] | None) -> str | bool:
+    """Tra cứu nhanh IP thoát cho Camoufox GeoIP (~0.25s + cache 60s) thay vì chờ api.ipify.org chậm/timeout."""
+    import ipaddress
+    import requests
+    from urllib.parse import quote
+
+    key = ""
+    proxies = None
+    if px and px.get("server"):
+        srv = px["server"]
+        scheme, rest = srv.split("://", 1) if "://" in srv else ("http", srv)
+        if scheme == "socks5":
+            scheme = "socks5h"
+        elif scheme == "socks4":
+            scheme = "socks4a"
+        u, p = px.get("username") or "", px.get("password") or ""
+        auth = f"{quote(u, safe='')}:{quote(p, safe='')}@" if u else ""
+        purl = f"{scheme}://{auth}{rest}"
+        key = purl
+        proxies = {"http": purl, "https": purl}
+
+    now = time.monotonic()
+    with _IP_CACHE_LOCK:
+        hit = _IP_CACHE.get(key)
+        if hit and hit[0] > now:
+            return hit[1]
+
+    to = 5.0 if proxies else 2.5
+    endpoints = (
+        ("http://ip-api.com/json?fields=query", True),
+        ("https://checkip.amazonaws.com", False),
+        ("https://api.ipify.org", False),
+    )
+    for url, is_json in endpoints:
+        try:
+            r = requests.get(url, proxies=proxies, timeout=to)
+            if not r.ok:
+                continue
+            raw = (r.json().get("query") if is_json else r.text) or ""
+            ip = str(raw).strip()
+            ipaddress.ip_address(ip)
+            with _IP_CACHE_LOCK:
+                _IP_CACHE[key] = (time.monotonic() + 60.0, ip)
+            return ip
+        except Exception:
+            continue
+    return True
 
 
 def install_fast_host_gpu_cache() -> None:
-    """Cache kết quả dò GPU máy chủ của Camoufox xuống đĩa + khóa luồng.
-    Tránh việc Camoufox mở thêm trình duyệt Firefox ẩn mất 15-30s mỗi lần khởi chạy tool
-    hoặc mở trùng nhiều trình duyệt dò GPU cùng lúc khi chạy đa luồng."""
+    """Tối ưu tốc độ khởi chạy Camoufox:
+    1. Cache kết quả dò GPU máy chủ xuống đĩa + khóa luồng (tránh mở thêm Firefox ẩn tốn 15-30s).
+    2. Tắt tự động tải lại file GeoIP 124MB khi máy đã có sẵn .mmdb (tránh đơ 45-90s lúc bấm Mở/Đăng nhập)."""
     global _HOST_GPU_INSTALLED
     with _HOST_GPU_LOCK:
         if _HOST_GPU_INSTALLED:
             return
+        try:
+            from camoufox import geolocation as _cf_geo
+            orig_upd = getattr(_cf_geo, "needs_update", None)
+            if callable(orig_upd) and not getattr(orig_upd, "_k2d_fast", False):
+                def _no_blocking_mmdb_redownload(config=None):
+                    try:
+                        cfg = _cf_geo.load_geoip_config() if config is None else config
+                        ipv4_path = _cf_geo.get_mmdb_path("ipv4", cfg)
+                        if ipv4_path.exists() and ipv4_path.stat().st_size > 1_000_000:
+                            return False
+                    except Exception:
+                        pass
+                    return orig_upd(config)
+                _no_blocking_mmdb_redownload._k2d_fast = True  # type: ignore[attr-defined]
+                _cf_geo.needs_update = _no_blocking_mmdb_redownload
+        except Exception:
+            pass
         try:
             from camoufox import host_rendering
         except Exception:
@@ -188,6 +256,7 @@ def build_camoufox_kwargs(
         except ValueError:
             pass
 
+    geo_val: str | bool = _fast_resolve_geoip(px) if geoip else False
     kwargs: dict = {
         "persistent_context": True,
         "user_data_dir": str(udir),
@@ -195,7 +264,7 @@ def build_camoufox_kwargs(
         "block_webrtc": True,
         "enable_cache": True,
         "humanize": bool(humanize),
-        "geoip": bool(geoip),
+        "geoip": geo_val,
         "headless": bool(headless),
         "window": win,
     }

@@ -102,7 +102,7 @@ class Runner:
         self._login_notes: list[str] = []
         self._apply_bkt_notes: list[str] = []
         self._same_ip_login_lock = threading.Lock()
-        self._last_same_ip_login = 0.0
+        self._next_same_ip_slot = 0.0
         self._stats_lock = threading.Lock()
 
     def log(self, msg: str) -> None:
@@ -140,6 +140,7 @@ class Runner:
         self._login_fail = 0
         self._login_notes = []
         self._apply_bkt_notes = []
+        self._next_same_ip_slot = 0.0
         q: queue.Queue[int] = queue.Queue()
         for a in account_ids:
             q.put(a)
@@ -672,7 +673,11 @@ class Runner:
             cli, res = self._start_profile(acc, s, slot)
             try:
                 with TikTokSession(res.cdp_url, self.log, s["upload_url"]) as ses:
-                    out = tiktok_api.auto_login_tiktok(ses, dict(acc), lambda m: self.log(f"[{acc['profile_name']}] {m}"))
+                    out = tiktok_api.auto_login_tiktok(
+                        ses, dict(acc),
+                        lambda m: self.log(f"[{acc['profile_name']}] {m}"),
+                        stop=self.stop_event.is_set,
+                    )
                 if out.get("ok"):
                     fields = {"logged": "Yes", "status": "Sẵn sàng"}
                     if out.get("username"):
@@ -694,22 +699,19 @@ class Runner:
                 if s["close_profile_after"]:
                     cli.stop(acc["profile_id"])
 
-        # Nếu nhiều tài khoản không gắn Proxy riêng (chạy chung 1 IP máy / VPN) -> chạy lần lượt & giãn nghỉ 6-9s
-        # để tránh TikTok báo "Bạn truy cập dịch vụ của chúng tôi quá thường xuyên"
+        # Nếu nhiều tài khoản không gắn Proxy riêng (cùng 1 IP máy / VPN) -> chỉ giãn thời điểm mở lệch nhau 5s
+        # (KHÔNG giữ khóa suốt 120s đợi captcha để các cửa sổ sau không phải chờ kẹt hàng phút!)
         if not (acc["proxy"] or "").strip():
             with self._same_ip_login_lock:
-                elapsed = time.time() - self._last_same_ip_login
-                if self._last_same_ip_login > 0 and elapsed < 7.0:
-                    wait_s = 7.0 - elapsed
-                    self.log(f"[{acc['profile_name']}] ⏳ Giãn cách {wait_s:.0f}s cùng IP để tránh TikTok giới hạn đăng nhập...")
-                    if self.stop_event.wait(wait_s):
-                        return
-                try:
-                    _run_browser_login()
-                finally:
-                    self._last_same_ip_login = time.time()
-        else:
-            _run_browser_login()
+                now = time.time()
+                scheduled = max(now, self._next_same_ip_slot)
+                self._next_same_ip_slot = scheduled + 5.0
+            wait_s = scheduled - time.time()
+            if wait_s > 0.2:
+                self.log(f"[{acc['profile_name']}] ⏳ Giãn cách {wait_s:.0f}s cùng IP để tránh TikTok giới hạn đăng nhập...")
+                if self.stop_event.wait(wait_s):
+                    return
+        _run_browser_login()
 
     def _do_hotmail_login(self, acc, s: dict, slot: int) -> None:
         cli, res = self._start_profile(acc, s, slot)

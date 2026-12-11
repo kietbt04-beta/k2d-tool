@@ -1033,7 +1033,12 @@ def _walk_dict(obj, key_names: set[str]):
 
 
 # --------------------------------------------------------------- Auto Login
-def auto_login_tiktok(ses: TikTokSession, acc: dict, log: Callable[[str], None]) -> dict:
+def auto_login_tiktok(
+    ses: TikTokSession,
+    acc: dict,
+    log: Callable[[str], None],
+    stop: Callable[[], bool] | None = None,
+) -> dict:
     """Đăng nhập tự động TikTok:
       1. Nạp cookie nếu có -> kiểm tra đã login chưa (~5s)
       2. Nếu chưa login -> điền email/username + password trên trang đăng nhập
@@ -1084,14 +1089,14 @@ def auto_login_tiktok(ses: TikTokSession, acc: dict, log: Callable[[str], None])
 
     # Bước warm-up trang chủ để TikTok cấp ttwid & msToken hợp lệ (tránh nhảy thẳng /login bị báo "truy cập quá thường xuyên")
     try:
-        p.goto("https://www.tiktok.com/", wait_until="domcontentloaded", timeout=45000)
-        p.wait_for_timeout(random.randint(2200, 3200))
+        p.goto("https://www.tiktok.com/", wait_until="domcontentloaded", timeout=35000)
+        p.wait_for_timeout(random.randint(1200, 1800))
     except Exception:
         pass
 
     log(f"  → Mở trang đăng nhập TikTok ({login_id})...")
-    p.goto("https://www.tiktok.com/login/phone-or-email/email", wait_until="domcontentloaded", timeout=60000)
-    p.wait_for_timeout(random.randint(1800, 2600))
+    p.goto("https://www.tiktok.com/login/phone-or-email/email", wait_until="domcontentloaded", timeout=45000)
+    p.wait_for_timeout(random.randint(1200, 1600))
 
     # Nếu chuyển thẳng vào trang chủ tức là profile đã đăng nhập sẵn
     if "/login" not in p.url:
@@ -1154,7 +1159,11 @@ def auto_login_tiktok(ses: TikTokSession, acc: dict, log: Callable[[str], None])
     rate_limit_logged = False
     deadline = time.time() + 120
     while time.time() < deadline:
-        p.wait_for_timeout(2500)
+        if stop and stop():
+            return {"ok": False, "error": "Đã dừng theo yêu cầu"}
+        p.wait_for_timeout(1500)
+        if stop and stop():
+            return {"ok": False, "error": "Đã dừng theo yêu cầu"}
         url = p.url
         if "/login" not in url and "tiktok.com" in url:
             break

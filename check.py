@@ -490,11 +490,14 @@ def test_proxy_and_browser_helpers() -> None:
     # HTTP & SOCKS5 local relay startup/close + DNS host-resolver-rules cho proxy tên miền không mật khẩu
     assert "EXCLUDE gate.proxy.com" in local_browser.build_host_resolver_rule("gate.proxy.com", via_relay=False)
     assert "EXCLUDE gate.proxy.com" not in local_browser.build_host_resolver_rule("gate.proxy.com", via_relay=True)
-    # Camoufox fast host_gpu disk+thread cache
+    # Camoufox fast host_gpu disk+thread cache + no blocking 124MB mmdb re-download
     from app import camoufox_browser
     camoufox_browser.install_fast_host_gpu_cache()
-    from camoufox import host_rendering
+    from camoufox import geolocation as cf_geo, host_rendering
     assert getattr(host_rendering._host_gpu, "_k2d_cached", False)
+    assert getattr(cf_geo.needs_update, "_k2d_fast", False)
+    if cf_geo.get_mmdb_path("ipv4", cf_geo.load_geoip_config()).exists():
+        assert cf_geo.needs_update() is False
     r1 = local_browser._HttpAuthProxyRelay("127.0.0.1", 9999, "u", "p", scheme="http")
     r2 = local_browser._HttpAuthProxyRelay("127.0.0.1", 9999, "u", "p", scheme="socks5")
     r1.close()
