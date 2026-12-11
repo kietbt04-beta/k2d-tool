@@ -21,7 +21,7 @@ def probe_duration(path: str | Path) -> float:
     try:
         r = subprocess.run(
             [ffprobe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True, timeout=15, creationflags=_NO_WIN,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15, creationflags=_NO_WIN,
         )
         return float((r.stdout or "0").strip() or 0.0)
     except Exception:
@@ -36,7 +36,7 @@ def has_audio_stream(path: str | Path) -> bool:
     try:
         r = subprocess.run(
             [ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True, timeout=10, creationflags=_NO_WIN,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=_NO_WIN,
         )
         return "audio" in (r.stdout or "").lower()
     except Exception:
@@ -53,7 +53,10 @@ def detect_gpu_encoder() -> str:
         _GPU_ENCODER_CACHE = "libx264"
         return _GPU_ENCODER_CACHE
     try:
-        enc_out = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=10, creationflags=_NO_WIN).stdout
+        enc_out = subprocess.run(
+            [ffmpeg, "-hide_banner", "-encoders"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10, creationflags=_NO_WIN,
+        ).stdout
     except Exception:
         enc_out = ""
     for enc in ("h264_nvenc", "h264_amf", "h264_qsv"):
@@ -158,7 +161,7 @@ def ensure_shorts_over_61s(
                 "-movflags", "+faststart",
                 str(out_path),
             ]
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=600, creationflags=_NO_WIN)
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, creationflags=_NO_WIN)
 
     res = _run(encoder)
     ok_dur = probe_duration(out_path) if (res.returncode == 0 and out_path.exists()) else 0.0
@@ -258,7 +261,8 @@ def batch_edit_video(
 
     out_folder = Path(output_dir) if output_dir else inp.parent
     out_folder.mkdir(parents=True, exist_ok=True)
-    out_path = out_folder / f"{inp.stem}{opts.suffix}.mp4"
+    safe_suffix = "".join(ch for ch in (opts.suffix or "_edited") if ch.isalnum() or ch in ("_", "-", ".")) or "_edited"
+    out_path = out_folder / f"{inp.stem}{safe_suffix}.mp4"
     if out_path.resolve() == inp.resolve():
         out_path = out_folder / f"{inp.stem}_k2d.mp4"
 
@@ -394,7 +398,7 @@ def batch_edit_video(
         if opts.strip_metadata:
             cmd += ["-map_metadata", "-1"]
         cmd += ["-movflags", "+faststart", str(out_path)]
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=600, creationflags=_NO_WIN)
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, creationflags=_NO_WIN)
 
     res = _exec(encoder)
     if (res.returncode != 0 or not out_path.exists()) and encoder != "libx264":

@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
+from urllib.parse import quote
 
 import requests
 
@@ -26,15 +27,26 @@ class ProxyCheckResult:
 
 def format_proxy_url(proxy: str, ptype: str = "http") -> str:
     p = (proxy or "").strip()
+    if not p:
+        return ""
     if "://" in p:
-        return "socks5h://" + p[len("socks5://"):] if p.lower().startswith("socks5://") else p
+        low = p.lower()
+        if low.startswith("socks5://"):
+            return "socks5h://" + p[len("socks5://"):]
+        if low.startswith("socks4://"):
+            return "socks4a://" + p[len("socks4://"):]
+        return p
     scheme = (ptype or "http").lower()
     if scheme == "socks5":
         scheme = "socks5h"
-    parts = p.split(":")
-    if len(parts) == 4:
-        return f"{scheme}://{parts[2]}:{parts[3]}@{parts[0]}:{parts[1]}"
-    if len(parts) == 2:
+    elif scheme == "socks4":
+        scheme = "socks4a"
+    parts = p.split(":", 3)
+    if len(parts) == 4 and parts[1].isdigit():
+        u = quote(parts[2], safe="")
+        pw = quote(parts[3], safe="")
+        return f"{scheme}://{u}:{pw}@{parts[0]}:{parts[1]}"
+    if len(parts) == 2 and parts[1].isdigit():
         return f"{scheme}://{parts[0]}:{parts[1]}"
     return f"{scheme}://{p}"
 
@@ -43,6 +55,8 @@ def check_single_proxy(proxy_id: int, proxy: str, ptype: str = "http", timeout: 
     """Kiểm tra 1 proxy: đo tốc độ phản hồi, lấy IP ra, quốc gia và múi giờ."""
     now = datetime.now().strftime("%H:%M %d/%m")
     url = format_proxy_url(proxy, ptype)
+    if not url:
+        return ProxyCheckResult(proxy_id=proxy_id, proxy=proxy or "", live=False, status="Die (Trống)", checked_at=now)
     proxies = {"http": url, "https": url}
     t0 = time.perf_counter()
 
@@ -58,7 +72,13 @@ def check_single_proxy(proxy_id: int, proxy: str, ptype: str = "http", timeout: 
             if r.status_code == 200:
                 ms = int((time.perf_counter() - t0) * 1000)
                 data = r.json()
-                ip = str(data.get("query") or data.get("ip") or "")
+                if not isinstance(data, dict) or data.get("status") == "fail":
+                    last_err = "Invalid JSON"
+                    continue
+                ip = str(data.get("query") or data.get("ip") or "").strip()
+                if not ip:
+                    last_err = "No IP"
+                    continue
                 cc = str(data.get("countryCode") or data.get("country") or "").upper()
                 tz = str(data.get("timezone") or "")
                 return ProxyCheckResult(

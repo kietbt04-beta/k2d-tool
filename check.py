@@ -695,6 +695,35 @@ def test_gui_all_dialogs_and_close_while_running() -> None:
             assert list(pdw.ctree.selection()) == ["111", "222"]
             pdw.destroy()
 
+            # BulkPrivacyDlg & MultiDownloadDlg reject bad numeric input cleanly
+            bpd = pro_dialogs.BulkPrivacyDlg(app, 2)
+            bpd.mode_v.set("video")
+            bpd.only_low_v.set(True)
+            bpd.max_views_v.set("abc")
+            warned = []
+            with patch("app.pro_dialogs.messagebox.showwarning", side_effect=lambda *a, **k: warned.append(a)):
+                bpd._ok()
+            assert len(warned) == 1 and bpd.winfo_exists()
+            bpd.max_views_v.set("500")
+            bpd._ok()
+            assert bpd.result and bpd.result["extra"]["max_views"] == 500
+
+            mdd = pro_dialogs.MultiDownloadDlg(app)
+            mdd.urls_txt.insert("1.0", "https://example.com/v1\n")
+            mdd.max_v.set("xyz")
+            warned2 = []
+            with patch("app.pro_dialogs.messagebox.showwarning", side_effect=lambda *a, **k: warned2.append(a)):
+                mdd._start()
+            assert len(warned2) == 1 and not mdd.running
+            mdd._close()
+
+            # MonitorWindow cancels _poll_id timer on close
+            mw = dialogs.MonitorWindow(app)
+            mw.update()
+            assert mw._poll_id is not None
+            mw.close()
+            assert mw._poll_id is None
+
             # Close while task is running -> clean exit with cancelled after timers
             def slow_check(_a):
                 time.sleep(0.2)
@@ -719,6 +748,86 @@ def test_gui_all_dialogs_and_close_while_running() -> None:
             cfg.DB_FILE, cfg.SETTINGS_FILE, cfg.LOG_FILE = orig_db, orig_sf, orig_lf
 
 
+def test_hardening_gpm_mail_downloader_proxy_config() -> None:
+    from app import auth_mail, config, gpm_client, notifier, proxy_store, tiktok_api, video_downloader, youtube_sync
+
+    # 1. GPMClient non-JSON & null data -> clean GPMError
+    cli = gpm_client.GPMClient("http://127.0.0.1:9999")
+    bad_r = MagicMock(status_code=200)
+    bad_r.raise_for_status.return_value = None
+    bad_r.json.side_effect = ValueError("not json")
+    with patch.object(cli.s, "get", return_value=bad_r):
+        try:
+            cli._get("profiles")
+            raise AssertionError("Phải ném GPMError khi GPM trả non-JSON")
+        except gpm_client.GPMError:
+            pass
+    null_r = MagicMock(status_code=200)
+    null_r.raise_for_status.return_value = None
+    null_r.json.return_value = {"success": True, "data": None}
+    with patch.object(cli.s, "get", return_value=null_r):
+        try:
+            cli.start("p1")
+            raise AssertionError("Phải ném GPMError khi GPM trả data=None")
+        except gpm_client.GPMError:
+            pass
+
+    # 2. Telegram notifier handles non-JSON 200 OK cleanly
+    bad_tg = MagicMock(ok=True, text="<html>502 Bad Gateway</html>")
+    bad_tg.json.side_effect = ValueError("not json")
+    with patch("app.notifier.requests.post", return_value=bad_tg):
+        ok, _err = notifier.send_telegram("12345:FAKE_TG_TOK", "1", "hi")
+        assert not ok
+
+    # 3. auth_mail invalid charset + secret redaction + non-dict Mail.tm
+    assert isinstance(auth_mail._decode_hdr("=?x-bogus-charset?B?SGVsbG8=?="), str)
+    with patch("app.auth_mail.requests.post", side_effect=RuntimeError("boom PASS_SECRET_999")):
+        res = auth_mail.read_mailtm("a@mail.tm", "PASS_SECRET_999")
+        assert not res["ok"] and "PASS_SECRET_999" not in res["error"]
+
+    # 4. proxy_store & tiktok_api special-char password encoding + captive 200 fail + empty proxy
+    assert not proxy_store.check_single_proxy(1, "   ", "http", timeout=1).live
+    fake_fail = MagicMock(status_code=200)
+    fake_fail.json.return_value = {"status": "fail", "message": "reserved"}
+    with patch("app.proxy_store.requests.get", return_value=fake_fail):
+        assert not proxy_store.check_single_proxy(2, "1.2.3.4:8080", "http", timeout=1).live
+    pu = proxy_store.format_proxy_url("1.2.3.4:1080:usr:p@ss#1", "socks5")
+    assert pu.startswith("socks5h://") and "p%40ss%231@" in pu
+    td_px = tiktok_api._proxy_dict("1.2.3.4:1080:usr:p@ss#1", "socks5")
+    assert td_px and td_px["https"].startswith("socks5h://") and "p%40ss%231@" in td_px["https"]
+
+    # 5. video_downloader entries=None, socks5h, proxy password redaction
+    vpu = video_downloader._format_proxy("1.2.3.4:1080:usr:p@ss#1", "socks5")
+    assert vpu and vpu.startswith("socks5h://") and "p%40ss%231@" in vpu
+    with tempfile.TemporaryDirectory() as td:
+        with patch("yt_dlp.YoutubeDL") as mydl:
+            mydl.return_value.__enter__.return_value.extract_info.return_value = {"entries": None}
+            items, _errs = video_downloader.download_urls(["https://example.com/v"], td)
+            assert items == []
+        with patch("yt_dlp.YoutubeDL") as mydl:
+            mydl.return_value.__enter__.return_value.extract_info.side_effect = RuntimeError("Fail via socks5h://usr:TOPSECRET@1.2.3.4:1080")
+            logs: list[str] = []
+            _items, errs = video_downloader.download_urls(["https://example.com/v"], td, proxy="1.2.3.4:1080:usr:TOPSECRET", ptype="socks5", log=logs.append)
+            assert "TOPSECRET" not in " ".join(errs + logs)
+
+    # 6. youtube_sync handles yt-dlp None cleanly + config atomic save & non-dict JSON
+    with patch("yt_dlp.YoutubeDL") as mydl:
+        mydl.return_value.__enter__.return_value.extract_info.return_value = None
+        items, _mode = youtube_sync.list_new("@badchannel", 5, {"yt_api_keys": ""})
+        assert items == []
+    with tempfile.TemporaryDirectory() as td:
+        orig_sf = config.SETTINGS_FILE
+        config.SETTINGS_FILE = Path(td) / "settings.json"
+        try:
+            config.SETTINGS_FILE.write_text('["not","a","dict"]', encoding="utf-8")
+            s = config.load()
+            assert s["threads"] == config.DEFAULTS["threads"]
+            config.save(s)
+            assert config.SETTINGS_FILE.exists() and not config.SETTINGS_FILE.with_suffix(".json.tmp").exists()
+        finally:
+            config.SETTINGS_FILE = orig_sf
+
+
 def main() -> int:
     print("=== K2D TOOL v2.0 — KIỂM THỬ TOÀN DIỆN (check.py) ===")
     checks = [
@@ -737,6 +846,7 @@ def main() -> int:
         ("13. Video hỏng/thiếu & ffprobe chạy ẩn không nháy CMD", test_video_corrupt_and_silent_ffprobe),
         ("14. settings.json hỏng & bấm Dừng giữa chừng (Runner/YTWatcher)", test_config_corrupt_and_stop_mid_run),
         ("15. Giao diện thật, cả 22 hộp thoại & đóng cửa sổ khi đang chạy", test_gui_all_dialogs_and_close_while_running),
+        ("16. Phòng thủ GPM/Mail/Downloader/Proxy/Config/YT biên lỗi & bảo mật", test_hardening_gpm_mail_downloader_proxy_config),
     ]
     for name, fn in checks:
         run_check(name, fn)

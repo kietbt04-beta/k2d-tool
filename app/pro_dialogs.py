@@ -238,6 +238,13 @@ class BatchVideoEditDlg(tk.Toplevel):
             use_gpu=self.gpu_v.get(),
         )
 
+    def _ui_call(self, fn):
+        try:
+            if self.winfo_exists():
+                self.after(0, lambda: self.winfo_exists() and fn())
+        except tk.TclError:
+            pass
+
     def _start(self):
         if self.running:
             return
@@ -267,14 +274,18 @@ class BatchVideoEditDlg(tk.Toplevel):
                 else:
                     fail_n += 1
                     self._log(f"  ✗ Video #{vid} lỗi: {err}")
-                self.after(0, lambda i=idx: (
+                self._ui_call(lambda i=idx: (
                     self.prog.configure(value=i),
                     self.prog_lbl.configure(text=f"{i} / {len(self.video_ids)}"),
                 ))
             self.running = False
             self._log(f"🏁 Hoàn tất: Thành công {ok_n} · Lỗi {fail_n}")
-            self.after(0, self.app.refresh_videos)
-            self.after(0, lambda: self.app.log(f"✨ Đã Edit/Render xong {ok_n}/{len(self.video_ids)} video"))
+            try:
+                if self.app.winfo_exists():
+                    self.app.after(0, self.app.refresh_videos)
+                    self.app.after(0, lambda: self.app.log(f"✨ Đã Edit/Render xong {ok_n}/{len(self.video_ids)} video"))
+            except tk.TclError:
+                pass
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -330,7 +341,7 @@ class MultiDownloadDlg(tk.Toplevel):
         r2 = tk.Frame(cfg_box, bg=PANEL)
         r2.pack(fill="x", pady=(6, 2))
         label(r2, "Tối đa video / link kênh:", FG, FONT_S, bg=PANEL).pack(side="left")
-        self.max_v = tk.IntVar(value=15)
+        self.max_v = tk.StringVar(value="15")
         ttk.Spinbox(r2, from_=1, to=200, textvariable=self.max_v, width=6).pack(side="left", padx=(4, 14))
 
         label(r2, "Gán luôn vào kênh:", FG, FONT_S, bg=PANEL).pack(side="left")
@@ -385,7 +396,11 @@ class MultiDownloadDlg(tk.Toplevel):
             messagebox.showwarning("Thiếu link", "Hãy dán ít nhất 1 link video hoặc link kênh!", parent=self)
             return
         out_dir = self.dir_e.get().strip() or str(config.DATA_DIR / "downloads")
-        max_per = int(self.max_v.get() or 15)
+        try:
+            max_per = max(1, int(str(self.max_v.get() or "15").strip()))
+        except (ValueError, tk.TclError):
+            messagebox.showwarning("Sai định dạng", "Số video tối đa/link phải là số nguyên dương!", parent=self)
+            return
         acc_id = self._acc_map.get(self.acc_v.get())
         px = self.px_e.get().strip()
         pt = self.ptype_v.get()
@@ -403,7 +418,11 @@ class MultiDownloadDlg(tk.Toplevel):
                 source=it.source,
                 original_link=it.original_link,
             )
-            self.after(0, self.app.refresh_videos)
+            try:
+                if self.app.winfo_exists():
+                    self.app.after(0, self.app.refresh_videos)
+            except tk.TclError:
+                pass
 
         def _worker():
             items, errs = download_urls(
@@ -412,8 +431,12 @@ class MultiDownloadDlg(tk.Toplevel):
             )
             self.running = False
             self._log(f"🏁 Hoàn tất: Đã tải & nạp {len(items)} video vào bảng · Lỗi: {len(errs)}")
-            self.after(0, self.app.refresh_videos)
-            self.after(0, lambda: self.app.log(f"📥 Đã tải đa nguồn {len(items)} video vào bảng"))
+            try:
+                if self.app.winfo_exists():
+                    self.app.after(0, self.app.refresh_videos)
+                    self.app.after(0, lambda: self.app.log(f"📥 Đã tải đa nguồn {len(items)} video vào bảng"))
+            except tk.TclError:
+                pass
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -544,6 +567,13 @@ class ProxyStoreDlg(tk.Toplevel):
         self.stop_ev.clear()
         self.stat_lbl.configure(text=f"⏳ Đang check {len(rows)} proxy...")
 
+        def _safe_refresh():
+            try:
+                if self.winfo_exists():
+                    self.after(0, lambda: self.winfo_exists() and self.refresh())
+            except tk.TclError:
+                pass
+
         def _on_res(res: ProxyCheckResult):
             self.app.db.update_proxy(
                 res.proxy_id,
@@ -554,12 +584,12 @@ class ProxyStoreDlg(tk.Toplevel):
                 timezone=res.timezone,
                 checked_at=res.checked_at,
             )
-            self.after(0, self.refresh)
+            _safe_refresh()
 
         def _worker():
             check_proxies_batch(rows, workers=12, timeout=8, stop_event=self.stop_ev, on_result=_on_res)
             self.checking = False
-            self.after(0, self.refresh)
+            _safe_refresh()
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -739,7 +769,7 @@ class BulkPrivacyDlg(Dlg):
         r2.pack(fill="x", pady=2, padx=(18, 0))
         self.only_low_v = tk.BooleanVar(value=False)
         check(r2, "Chỉ áp dụng cho video có lượt View ≤", self.only_low_v, bg=PANEL).pack(side="left")
-        self.max_views_v = tk.IntVar(value=500)
+        self.max_views_v = tk.StringVar(value="500")
         ttk.Spinbox(r2, from_=0, to=10000000, increment=100, textvariable=self.max_views_v, width=10).pack(side="left", padx=6)
 
         self.only_flag_v = tk.BooleanVar(value=False)
@@ -775,6 +805,13 @@ class BulkPrivacyDlg(Dlg):
                 "extra": {"private": self.apriv_v.get().startswith("PRIVATE")},
             }
         else:
+            max_views = None
+            if self.only_low_v.get():
+                try:
+                    max_views = max(0, int(str(self.max_views_v.get() or "").strip()))
+                except (ValueError, tk.TclError):
+                    messagebox.showwarning("Sai định dạng", "Số view tối đa phải là số nguyên hợp lệ!", parent=self)
+                    return
             pmap = {
                 "Chỉ mình tôi (Ẩn video)": "private",
                 "Mọi người (Công khai)": "public",
@@ -784,7 +821,7 @@ class BulkPrivacyDlg(Dlg):
                 "task": "bulk_video_privacy",
                 "extra": {
                     "target_privacy": pmap.get(self.vpriv_v.get(), "private"),
-                    "max_views": int(self.max_views_v.get()) if self.only_low_v.get() else None,
+                    "max_views": max_views,
                     "only_flagged": self.only_flag_v.get(),
                 },
             }

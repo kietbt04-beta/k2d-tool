@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -76,9 +77,10 @@ def load() -> dict:
     if SETTINGS_FILE.exists():
         try:
             loaded = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-            for stale_k in ("yt_rights_ack", "gologin_token", "gologin_enabled", "gologin_mode", "orbita_base_url"):
-                loaded.pop(stale_k, None)
-            data.update(loaded)
+            if isinstance(loaded, dict):
+                for stale_k in ("yt_rights_ack", "gologin_token", "gologin_enabled", "gologin_mode", "orbita_base_url"):
+                    loaded.pop(stale_k, None)
+                data.update(loaded)
         except Exception:
             pass
     # Chuẩn hóa giá trị chất lượng cũ -> khớp Combobox Tab 2
@@ -100,4 +102,7 @@ def save(data: dict) -> None:
     for stale_k in ("gologin_token", "gologin_enabled", "gologin_mode", "orbita_base_url"):
         clean.pop(stale_k, None)
     with _lock:
-        SETTINGS_FILE.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = SETTINGS_FILE.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, SETTINGS_FILE)

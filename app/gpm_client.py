@@ -43,8 +43,10 @@ class GPMClient:
             r = self.s.get(f"{self.api}/{path}", params=params, timeout=self.timeout)
             r.raise_for_status()
             body = r.json()
-        except requests.RequestException as e:
+        except (requests.RequestException, ValueError) as e:
             raise GPMError(f"Không kết nối được GPM ({self.api}): {e}") from e
+        if not isinstance(body, dict):
+            raise GPMError(f"GPM trả về dữ liệu không hợp lệ ({type(body).__name__})")
         if not body.get("success", False):
             raise GPMError(f"GPM báo lỗi: {body.get('message') or body}")
         return body
@@ -54,8 +56,10 @@ class GPMClient:
             r = self.s.post(f"{self.api}/{path}", json=payload, timeout=self.timeout)
             r.raise_for_status()
             body = r.json()
-        except requests.RequestException as e:
+        except (requests.RequestException, ValueError) as e:
             raise GPMError(f"Không kết nối được GPM ({self.api}): {e}") from e
+        if not isinstance(body, dict):
+            raise GPMError(f"GPM trả về dữ liệu không hợp lệ ({type(body).__name__})")
         if not body.get("success", False):
             raise GPMError(f"GPM báo lỗi: {body.get('message') or body}")
         return body
@@ -117,6 +121,8 @@ class GPMClient:
                     time.sleep(1.5)
                     continue
                 raise
+        if not isinstance(data, dict):
+            raise GPMError(f"GPM trả về dữ liệu trống khi mở profile {profile_id}")
         if data.get("remote_debugging_port"):
             addr = f"127.0.0.1:{data['remote_debugging_port']}"
         else:

@@ -75,8 +75,10 @@ def _extract_channel_id(raw: str, api_key: str) -> str:
     )
     if r.status_code == 403 and "quota" in r.text.lower():
         raise _QuotaExceeded(api_key)
-    items = r.json().get("items") or []
-    return items[0]["id"] if items else ""
+    r.raise_for_status()
+    body = r.json()
+    items = (body.get("items") if isinstance(body, dict) else None) or []
+    return str(items[0].get("id") or "") if items and isinstance(items[0], dict) else ""
 
 
 class _QuotaExceeded(RuntimeError):
@@ -177,10 +179,12 @@ def list_new(raw_channel: str, limit: int, s: dict, log: Callable[[str], None] =
     import yt_dlp
     with yt_dlp.YoutubeDL(_yt_dlp_opts(s, extract_flat=True, playlistend=limit)) as ydl:
         info = ydl.extract_info(channel_url(raw_channel), download=False)
+    if not isinstance(info, dict):
+        return [], "yt-dlp"
     entries = info.get("entries") or []
     out = []
     for e in entries:
-        if e and e.get("id") and not str(e["id"]).startswith("UC"):
+        if isinstance(e, dict) and e.get("id") and not str(e["id"]).startswith("UC"):
             out.append({"id": e["id"], "title": e.get("title") or e["id"]})
     return out[:limit], "yt-dlp"
 
@@ -198,6 +202,8 @@ def download(video_id: str, folder: Path, s: dict) -> tuple[Path, float]:
     )
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
+        if not isinstance(info, dict):
+            raise RuntimeError("Không lấy được thông tin video từ YouTube")
         path = Path(ydl.prepare_filename(info)).with_suffix(".mp4")
     if not path.exists():
         # tìm bất kỳ file nào bắt đầu bằng video_id
@@ -411,8 +417,9 @@ class YTWatcher:
 
             self.db.x("UPDATE yt_channels SET status=? WHERE id=?", ("Sẵn sàng", ch["id"]))
         except Exception as e:  # noqa: BLE001
-            self.db.x("UPDATE yt_channels SET status=? WHERE id=?", (f"Lỗi: {str(e)[:45]}", ch["id"]))
-            self.log(f"✗ [{ch['channel']}] Lỗi: {e}")
+            safe_err = re.sub(r"([?&]key=)[^&\s'\"\)]+", r"\1[REDACTED]", str(e), flags=re.I)
+            self.db.x("UPDATE yt_channels SET status=? WHERE id=?", (f"Lỗi: {safe_err[:45]}", ch["id"]))
+            self.log(f"✗ [{ch['channel']}] Lỗi: {safe_err}")
         self.on_change()
 
     def scan_once(self, s: dict) -> None:
@@ -423,6 +430,10 @@ class YTWatcher:
         with ThreadPoolExecutor(max_workers=workers) as ex:
             futs = [ex.submit(self._process_channel, ch, s) for ch in channels]
             for f in futs:
+                if self.stop_event.is_set():
+                    for pf in futs:
+                        pf.cancel()
+                    break
                 try:
                     f.result()
                 except Exception:

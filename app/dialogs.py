@@ -1585,8 +1585,9 @@ class MonitorWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.grid_area.bind("<Configure>", lambda _e: self._layout())
         self._last_sig = None
+        self._poll_id: str | None = None
         self._refresh_queue_cards()
-        self.after(900, self._poll)
+        self._poll_id = self.after(900, self._poll)
 
     def add_log(self, line: str):
         if self.winfo_exists():
@@ -1766,7 +1767,7 @@ class MonitorWindow(tk.Toplevel):
             self.empty.place_forget()
         else:
             self.empty.place(relx=0.5, rely=0.5, anchor="center")
-        self.after(900, self._poll)
+        self._poll_id = self.after(900, self._poll)
 
     def _layout(self):
         n = len(self.tiles)
@@ -1783,6 +1784,12 @@ class MonitorWindow(tk.Toplevel):
             winembed.resize(t["hwnd"], t["inner"].winfo_width(), t["inner"].winfo_height())
 
     def close(self):
+        if self._poll_id is not None:
+            try:
+                self.after_cancel(self._poll_id)
+            except Exception:
+                pass
+            self._poll_id = None
         self._save()
         for t in self.tiles.values():
             if t["hwnd"] and winembed.is_window(t["hwnd"]):

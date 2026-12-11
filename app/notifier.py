@@ -19,7 +19,8 @@ def send_telegram(token: str, chat_id: str, text: str) -> tuple[bool, str]:
     try:
         r = requests.post(f"https://api.telegram.org/bot{token}/sendMessage",
                           data={"chat_id": chat_id, "text": text, "parse_mode": "HTML"}, timeout=15)
-        ok = r.ok and r.json().get("ok", False)
+        body = r.json() if r.ok else {}
+        ok = bool(r.ok and isinstance(body, dict) and body.get("ok", False))
         return ok, "" if ok else _redact_token(r.text[:200], token)
-    except requests.RequestException as e:
+    except (requests.RequestException, ValueError) as e:
         return False, _redact_token(str(e), token)

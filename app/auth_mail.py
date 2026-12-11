@@ -119,6 +119,22 @@ def extract_otp(text: str) -> str:
     return ""
 
 
+def _safe_decode(data: bytes, charset: str | None) -> str:
+    enc = (charset or "utf-8").strip() or "utf-8"
+    try:
+        return data.decode(enc, errors="ignore")
+    except LookupError:
+        return data.decode("utf-8", errors="ignore")
+
+
+def _redact_secrets(msg: str, *secrets: str) -> str:
+    out = msg or ""
+    for sec in secrets:
+        if sec and len(sec) >= 4:
+            out = out.replace(sec, "[REDACTED]")
+    return out
+
+
 def _decode_hdr(val: str) -> str:
     if not val:
         return ""
@@ -126,7 +142,7 @@ def _decode_hdr(val: str) -> str:
     out = []
     for data, enc in parts:
         if isinstance(data, bytes):
-            out.append(data.decode(enc or "utf-8", errors="ignore"))
+            out.append(_safe_decode(data, enc))
         else:
             out.append(str(data))
     return "".join(out)
@@ -150,27 +166,34 @@ def read_hotmail_dongvan(email_addr: str, refresh_token: str, client_id: str,
     try:
         r = requests.post(endpoint, json=payload, timeout=25)
         data = r.json()
+        if not isinstance(data, dict):
+            return {"ok": False, "code": "", "messages": [], "error": "Phản hồi DongVan không hợp lệ"}
         if data.get("status"):
             msgs = data.get("messages") or []
             code = str(data.get("code") or "")
             if not code and msgs:
                 for m in msgs[:5]:
+                    if not isinstance(m, dict):
+                        continue
                     blob = f"{m.get('subject', '')} {m.get('message', '')} {m.get('code', '')}"
                     code = str(m.get("code") or extract_otp(blob))
                     if code:
                         break
             return {"ok": True, "code": code, "messages": msgs, "error": ""}
-        return {"ok": False, "code": "", "messages": [], "error": str(data.get("message") or data)}
+        return {"ok": False, "code": "", "messages": [],
+                "error": _redact_secrets(str(data.get("message") or data), refresh_token)}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "code": "", "messages": [], "error": str(e)}
+        return {"ok": False, "code": "", "messages": [],
+                "error": _redact_secrets(str(e), refresh_token)}
 
 
 def read_hotmail_oauth2_imap(email_addr: str, refresh_token: str, client_id: str, limit: int = 8) -> dict:
     """Đọc trực tiếp hộp thư Hotmail/Outlook bằng Microsoft OAuth2 + IMAP XOAUTH2 (không cần bên thứ 3)."""
     if not email_addr or not refresh_token or not client_id:
         return {"ok": False, "code": "", "messages": [], "error": "Thiếu Email / RefreshToken / ClientID"}
+    imap = None
     try:
-        tok = requests.post(
+        tok_r = requests.post(
             "https://login.microsoftonline.com/common/oauth2/v2.0/token",
             data={
                 "client_id": client_id.strip(),
@@ -179,12 +202,16 @@ def read_hotmail_oauth2_imap(email_addr: str, refresh_token: str, client_id: str
                 "scope": "https://outlook.office.com/IMAP.AccessAsUser.All offline_access",
             },
             timeout=20,
-        ).json()
+        )
+        tok = tok_r.json()
+        if not isinstance(tok, dict):
+            return {"ok": False, "code": "", "messages": [], "error": "Phản hồi Microsoft OAuth2 không hợp lệ"}
         access_token = tok.get("access_token")
         if not access_token:
+            err_desc = tok.get("error_description") or tok.get("error") or f"HTTP {tok_r.status_code}"
             return {"ok": False, "code": "", "messages": [],
-                    "error": tok.get("error_description") or str(tok)}
-        imap = imaplib.IMAP4_SSL("outlook.office365.com", 993)
+                    "error": _redact_secrets(str(err_desc), refresh_token)}
+        imap = imaplib.IMAP4_SSL("outlook.office365.com", 993, timeout=20)
         auth_str = f"user={email_addr.strip()}\x01auth=Bearer {access_token}\x01\x01"
         imap.authenticate("XOAUTH2", lambda _: auth_str.encode("utf-8"))
         imap.select("INBOX")
@@ -194,7 +221,7 @@ def read_hotmail_oauth2_imap(email_addr: str, refresh_token: str, client_id: str
         code = ""
         for mid in reversed(ids):
             _, raw = imap.fetch(mid, "(RFC822)")
-            if not raw or not raw[0]:
+            if not raw or not isinstance(raw[0], tuple) or len(raw[0]) < 2 or not isinstance(raw[0][1], (bytes, bytearray)):
                 continue
             msg = py_email.message_from_bytes(raw[0][1])
             subj = _decode_hdr(msg.get("Subject", ""))
@@ -206,21 +233,27 @@ def read_hotmail_oauth2_imap(email_addr: str, refresh_token: str, client_id: str
                     if part.get_content_type() in ("text/plain", "text/html"):
                         pl = part.get_payload(decode=True)
                         if pl:
-                            body += pl.decode(part.get_content_charset() or "utf-8", errors="ignore") + "\n"
+                            body += _safe_decode(pl, part.get_content_charset()) + "\n"
             else:
                 pl = msg.get_payload(decode=True)
                 if pl:
-                    body = pl.decode(msg.get_content_charset() or "utf-8", errors="ignore")
+                    body = _safe_decode(pl, msg.get_content_charset())
             plain = re.sub(r"<[^>]+>", " ", body)
             plain = re.sub(r"\s+", " ", plain).strip()
             found = extract_otp(subj + " " + plain)
             if not code and ("tiktok" in (frm + subj + plain).lower()) and found:
                 code = found
             msgs.append({"from": frm, "subject": subj, "date": date, "message": plain[:400], "code": found})
-        imap.logout()
         return {"ok": True, "code": code, "messages": msgs, "error": ""}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "code": "", "messages": [], "error": str(e)}
+        return {"ok": False, "code": "", "messages": [],
+                "error": _redact_secrets(str(e), refresh_token)}
+    finally:
+        if imap is not None:
+            try:
+                imap.logout()
+            except Exception:
+                pass
 
 
 def read_mailtm(email_addr: str, password: str, limit: int = 8) -> dict:
@@ -232,13 +265,21 @@ def read_mailtm(email_addr: str, password: str, limit: int = 8) -> dict:
                           json={"address": email_addr.strip(), "password": password.strip()}, timeout=15)
         if not r.ok:
             return {"ok": False, "code": "", "messages": [], "error": f"Mail.tm đăng nhập lỗi ({r.status_code})"}
-        token = r.json().get("token", "")
+        tok_body = r.json()
+        token = tok_body.get("token", "") if isinstance(tok_body, dict) else ""
+        if not token:
+            return {"ok": False, "code": "", "messages": [], "error": "Mail.tm không trả về token"}
         hdr = {"Authorization": f"Bearer {token}"}
-        mr = requests.get("https://api.mail.tm/messages", headers=hdr, timeout=15).json()
-        items = (mr.get("hydra:member") or [])[:limit]
+        mr_resp = requests.get("https://api.mail.tm/messages", headers=hdr, timeout=15)
+        if not mr_resp.ok:
+            return {"ok": False, "code": "", "messages": [], "error": f"Mail.tm đọc hộp thư lỗi ({mr_resp.status_code})"}
+        mr = mr_resp.json()
+        items = ((mr.get("hydra:member") if isinstance(mr, dict) else None) or [])[:limit]
         msgs = []
         code = ""
         for it in items:
+            if not isinstance(it, dict):
+                continue
             subj = it.get("subject", "")
             intro = it.get("intro", "")
             frm = (it.get("from") or {}).get("address", "")
@@ -248,7 +289,8 @@ def read_mailtm(email_addr: str, password: str, limit: int = 8) -> dict:
             msgs.append({"from": frm, "subject": subj, "date": it.get("createdAt", ""), "message": intro, "code": found})
         return {"ok": True, "code": code, "messages": msgs, "error": ""}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "code": "", "messages": [], "error": str(e)}
+        return {"ok": False, "code": "", "messages": [],
+                "error": _redact_secrets(str(e), password)}
 
 
 def fetch_mailbox(email_addr: str, passmail: str = "", refresh_token: str = "", client_id: str = "",

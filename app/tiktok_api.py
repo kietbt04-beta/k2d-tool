@@ -17,6 +17,7 @@ import string
 import time
 from pathlib import Path
 from typing import Callable
+from urllib.parse import quote
 
 import requests
 
@@ -36,13 +37,19 @@ def _proxy_dict(proxy: str, ptype: str = "http") -> dict | None:
     if not px:
         return None
     if "://" in px:
-        url = "socks5h://" + px[len("socks5://"):] if px.lower().startswith("socks5://") else px
+        low = px.lower()
+        if low.startswith("socks5://"):
+            url = "socks5h://" + px[len("socks5://"):]
+        elif low.startswith("socks4://"):
+            url = "socks4a://" + px[len("socks4://"):]
+        else:
+            url = px
     else:
-        parts = px.split(":")
+        parts = px.split(":", 3)
         scheme = "socks5h" if (ptype or "").lower().startswith("socks") else "http"
-        if len(parts) == 4:
-            url = f"{scheme}://{parts[2]}:{parts[3]}@{parts[0]}:{parts[1]}"
-        elif len(parts) == 2:
+        if len(parts) == 4 and parts[1].isdigit():
+            url = f"{scheme}://{quote(parts[2], safe='')}:{quote(parts[3], safe='')}@{parts[0]}:{parts[1]}"
+        elif len(parts) == 2 and parts[1].isdigit():
             url = f"{scheme}://{parts[0]}:{parts[1]}"
         else:
             url = f"{scheme}://{px}"

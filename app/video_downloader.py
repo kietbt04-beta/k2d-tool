@@ -6,6 +6,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+from urllib.parse import quote
 
 
 @dataclass
@@ -37,14 +38,27 @@ def _format_proxy(proxy: str, ptype: str = "http") -> str | None:
     if not p:
         return None
     if "://" in p:
+        low = p.lower()
+        if low.startswith("socks5://"):
+            return "socks5h://" + p[len("socks5://"):]
+        if low.startswith("socks4://"):
+            return "socks4a://" + p[len("socks4://"):]
         return p
-    parts = p.split(":")
+    parts = p.split(":", 3)
     scheme = (ptype or "http").lower()
-    if len(parts) == 4:
-        return f"{scheme}://{parts[2]}:{parts[3]}@{parts[0]}:{parts[1]}"
-    if len(parts) == 2:
+    if scheme == "socks5":
+        scheme = "socks5h"
+    elif scheme == "socks4":
+        scheme = "socks4a"
+    if len(parts) == 4 and parts[1].isdigit():
+        return f"{scheme}://{quote(parts[2], safe='')}:{quote(parts[3], safe='')}@{parts[0]}:{parts[1]}"
+    if len(parts) == 2 and parts[1].isdigit():
         return f"{scheme}://{parts[0]}:{parts[1]}"
     return f"{scheme}://{p}"
+
+
+def _redact_proxy_creds(text: str) -> str:
+    return re.sub(r"((?:https?|socks[45][ah]?)://)[^@\s]+@", r"\1[REDACTED]@", text or "", flags=re.I)
 
 
 def _clean_filename(text: str, max_len: int = 80) -> str:
@@ -84,11 +98,11 @@ def download_urls(
 
         def warning(self, msg):
             if msg and "deprecated" not in msg.lower():
-                log(f"  ⚠ {msg[:120]}")
+                log(f"  ⚠ {_redact_proxy_creds(msg)[:120]}")
 
         def error(self, msg):
             if msg:
-                log(f"  ✗ {msg[:140]}")
+                log(f"  ✗ {_redact_proxy_creds(msg)[:140]}")
 
     for idx, raw_url in enumerate(urls, 1):
         if stop_event and stop_event.is_set():
@@ -136,7 +150,7 @@ def download_urls(
                 if not info:
                     errors.append(f"{url}: Không lấy được thông tin video")
                     continue
-                entries = info.get("entries") if "entries" in info else [info]
+                entries = (info.get("entries") or []) if "entries" in info else [info]
                 for ent in entries:
                     if not ent:
                         continue
@@ -169,7 +183,7 @@ def download_urls(
             if "DownloadCancelled" in type(e).__name__ or "User stopped" in str(e):
                 log("■ Đã dừng tải video.")
                 break
-            err_msg = f"{url[:60]}: {str(e)[:120]}"
+            err_msg = f"{url[:60]}: {_redact_proxy_creds(str(e))[:120]}"
             errors.append(err_msg)
             log(f"  ✗ Lỗi: {err_msg}")
 
